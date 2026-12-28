@@ -79,7 +79,7 @@ class Machine:
         # dim_z, dispatch initiator. (The NUM_THREAD_* registers are the
         # workgroup size, a different thing; v0.1 conflated them as a
         # fallback -- removed, the packet contract is the body.)
-        if len(body) < 4:
+        if len(body) != 4:
             raise ValueError(f"DispatchDirect body is {len(body)} dwords, wants 4")
         dims = (body[0], body[1], body[2])
         if pgm not in self.programs:
