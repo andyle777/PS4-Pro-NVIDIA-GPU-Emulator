@@ -9,6 +9,8 @@ as modelled or provisional, in the open.
 
 **Status: v0.2.2** — a working core, honestly fenced. The `c3353dbd` release records 23/23 tests, including final wavefront-state observability and inline-float regression coverage. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU.
 
+**28 Dec 2026 maintenance:** Leia's P2 fix landed on top of `c3353dbd` (live head `a529f16c`); the suite stands at 26/26. The emulator remains standalone, and the SH_COMPUTE_* offsets remain provisional.
+
 What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored
