@@ -26,7 +26,8 @@ def stream_for(user=(20, 22)):
           pm4.SH_COMPUTE_PGM_HI, (PGM >> 32) & 0xFFFFFFFF]
     s += [pm4.header3(pm4.IT_SET_SH_REG, 3),
           pm4.SH_COMPUTE_USER_DATA_0, user[0], user[1]]
-    s += [pm4.header3(pm4.IT_DISPATCH_DIRECT, 3), 1, 1, 1]
+    # DispatchDirect body: dim_x, dim_y, dim_z, dispatch initiator.
+    s += [pm4.header3(pm4.IT_DISPATCH_DIRECT, 4), 1, 1, 1, 0]
     return s
 
 

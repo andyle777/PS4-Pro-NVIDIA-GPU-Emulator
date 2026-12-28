@@ -40,15 +40,15 @@ class Machine:
             return
         op, body = pkt.opcode, pkt.body
         if op == pm4.IT_SET_SH_REG:
-            offset = body[0]
+            offset = body[0] & 0xFFFF  # reg_offset lives in bits [15:0]
             for i, v in enumerate(body[1:]):
                 self.sh_regs[offset + i] = v
         elif op == pm4.IT_SET_UCONFIG_REG:
-            offset = body[0]
+            offset = body[0] & 0xFFFF
             for i, v in enumerate(body[1:]):
                 self.uconfig_regs[offset + i] = v
         elif op == pm4.IT_SET_CONTEXT_REG:
-            offset = body[0]
+            offset = body[0] & 0xFFFF
             for i, v in enumerate(body[1:]):
                 self.context_regs[offset + i] = v
         elif op == pm4.IT_WRITE_DATA:

@@ -1,12 +1,8 @@
-# Design — PS4 Pro Neo GPU Emulator (Cell-DNA slot 8)
+# Design — PS4 Pro Neo GPU Emulator
 
-## Place in the stack
-
-Cell-DNA is FLAT, NOT NESTED: each console generation is a sibling
-element under the one Aurora PPE dispatcher. The PS2 is present as the
-EmotionEngineSPE (slot 5); the PS4 generation is this emulator (slot 8,
-PPE-class), ruling by Andy, 28 Dec 2026. The two-layer doctrine applies
-here too: the primary layer is the real thing studied directly (public
+A standalone project (Andy's ruling, 28 Dec 2026): this emulator stands
+on its own as the reference implementation of the Neo GPU. Its working
+doctrine: the primary layer is the real thing studied directly (public
 ISA documentation, the documented device record), and emulation fills
 the gaps the record leaves — gaps are marked, never papered over.
 
@@ -30,9 +26,12 @@ dressed as measurements.
 
 ## Provisional register (the honest fence)
 
-- PM4 IT opcode numbers: CIK PACKET3 table from the public radeon/
-  amdgpu headers. Liverpool descends from this command-processor
-  lineage; PS4-specific confirmation is a research-pass item.
+- PM4 IT opcode numbers: **verified for PS4 in v0.2.0** — the table is
+  shadPS4's `PM4ItOpcode` (read directly from its headers), cross-checked
+  against AMD's KFD header; every common value agrees. The verification
+  caught one error in the v0.1 CIK table: DRAW_INDEX_2 is 0x27 on PS4,
+  not 0x36. Type-0 packets follow the PS4 definition (base = bits
+  [15:0], count = bits [29:16]).
 - GCN opcode numbers (SOP1 s_mov_b32=3, SOP2 s_add_u32=0/s_sub_u32=1,
   SOPP s_nop=0/s_endpgm=1, VOP1 v_mov_b32=1, VOP2 v_add_f32=3,
   v_sub_f32=4, v_mul_f32=7, v_add_i32=25, v_sub_i32=26): GCN3-lineage
@@ -60,6 +59,6 @@ dressed as measurements.
 5. **Later — graphics.** Vertex/geometry stages, the ID buffer's
    checkerboard contract, export/ROP path — the stages where shadPS4's
    recompiler is the architecture-level reference (principles only).
-6. **Cell-DNA integration.** The slot-8 bridge: Aurora dispatches a
-   "run this shader stream" task to this element and receives stats +
-   results, in the estate's marked/fallback-aware style.
+6. **Hardening.** Per-TU verification corpus: hand-built PM4 streams and
+   shader binaries with known-correct results, so every future opcode
+   or format correction lands against a failing test first.

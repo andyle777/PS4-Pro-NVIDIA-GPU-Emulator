@@ -1,67 +1,105 @@
-"""PM4 command-processor front end: packet framing and a starter IT set.
+"""PM4 command-processor front end: packet framing and the PS4 IT table.
 
-PM4 is the command stream the GPU's command processor consumes. This
-module decodes the packet framing exactly as the public CIK-era PM4
-headers define it (the radeon/amdgpu PACKET3_* tables; Liverpool/Neo is
-the same command-processor lineage):
+PM4 is the command stream the GPU's command processor consumes. The
+framing and the IT opcode table here are the PS4 definitions: the table
+is shadPS4's `PM4ItOpcode` enum (read directly from its headers),
+cross-checked against AMD's KFD header -- every common value agrees.
+The v0.1 table came from the generic CIK headers and differed in
+exactly one entry carried here (DRAW_INDEX_2: 0x36 CIK, 0x27 PS4).
 
-  type 0: bits [31:30] = 0, base register in bits [27:8]... (register
-          writes, count in bits [29:16] on the CIK form used here is the
-          type-3-style header; see decode() -- v0.1 decodes type 3 and
-          type 2 fully, type 0 headers are reported, bodies skipped)
+  type 0: register write -- base register in bits [15:0] (the PS4
+          definition; older generic docs split this as 15 bits plus a
+          flag), count in bits [29:16] as (dwords - 1), body follows
   type 2: 0x80000000 -- filler/NOP packet, no body
   type 3: bits [31:30] = 3, IT opcode in bits [29:22], body length in
-          bits [15:0] as (dwords - 1)
-
-The IT opcode numbers below are the CIK PACKET3 values. They are marked
-PROVISIONAL in DESIGN.md: the PS4's Liverpool command processor is the
-same family, but every number is being re-verified against PS4-specific
-sources in the research pass before v0.2. The framing (which is what the
-decoder machinery depends on) is not in doubt.
+          bits [15:0] as (dwords - 1), body follows
 """
 
-# PACKET3 IT opcodes (CIK table, public radeon/amdgpu headers).
+# PS4 IT opcodes (shadPS4 PM4ItOpcode; cross-checked vs AMD KFD).
 IT_NOP = 0x10
 IT_SET_BASE = 0x11
 IT_CLEAR_STATE = 0x12
+IT_INDEX_BUFFER_SIZE = 0x13
 IT_DISPATCH_DIRECT = 0x15
 IT_DISPATCH_INDIRECT = 0x16
+IT_ATOMIC_GDS = 0x1D
+IT_ATOMIC = 0x1E
+IT_OCCLUSION_QUERY = 0x1F
+IT_SET_PREDICATION = 0x20
+IT_REG_RMW = 0x21
+IT_COND_EXEC = 0x22
+IT_PRED_EXEC = 0x23
+IT_DRAW_INDIRECT = 0x24
+IT_DRAW_INDEX_INDIRECT = 0x25
+IT_INDEX_BASE = 0x26
+IT_DRAW_INDEX_2 = 0x27
+IT_CONTEXT_CONTROL = 0x28
+IT_INDEX_TYPE = 0x2A
+IT_DRAW_INDIRECT_MULTI = 0x2C
+IT_DRAW_INDEX_AUTO = 0x2D
+IT_NUM_INSTANCES = 0x2F
+IT_DRAW_INDEX_MULTI_AUTO = 0x30
+IT_INDIRECT_BUFFER_CONST = 0x33
+IT_STRMOUT_BUFFER_UPDATE = 0x34
+IT_DRAW_INDEX_OFFSET_2 = 0x35
 IT_WRITE_DATA = 0x37
+IT_DRAW_INDEX_INDIRECT_MULTI = 0x38
 IT_MEM_SEMAPHORE = 0x39
 IT_WAIT_REG_MEM = 0x3C
+IT_INDIRECT_BUFFER = 0x3F
+IT_COPY_DATA = 0x40
+IT_CP_DMA = 0x41
+IT_PFP_SYNC_ME = 0x42
+IT_SURFACE_SYNC = 0x43
+IT_COND_WRITE = 0x45
 IT_EVENT_WRITE = 0x46
 IT_EVENT_WRITE_EOP = 0x47
+IT_EVENT_WRITE_EOS = 0x48
+IT_RELEASE_MEM = 0x49
+IT_PREAMBLE_CNTL = 0x4A
 IT_DMA_DATA = 0x50
+IT_CONTEXT_REG_RMW = 0x51
+IT_ACQUIRE_MEM = 0x58
+IT_REWIND = 0x59
+IT_LOAD_SH_REG = 0x5F
+IT_LOAD_CONFIG_REG = 0x60
+IT_LOAD_CONTEXT_REG = 0x61
+IT_SET_CONFIG_REG = 0x68
 IT_SET_CONTEXT_REG = 0x69
+IT_SET_CONTEXT_REG_INDIRECT = 0x73
 IT_SET_SH_REG = 0x76
+IT_SET_SH_REG_OFFSET = 0x77
+IT_SET_QUEUE_REG = 0x78
 IT_SET_UCONFIG_REG = 0x79
-IT_DRAW_INDEX_AUTO = 0x2D
-IT_DRAW_INDEX_2 = 0x36
-IT_INDEX_TYPE = 0x2A
+IT_LOAD_CONST_RAM = 0x80
+IT_WRITE_CONST_RAM = 0x81
+IT_DUMP_CONST_RAM = 0x83
+IT_INCREMENT_CE_COUNTER = 0x84
+IT_INCREMENT_DE_COUNTER = 0x85
+IT_WAIT_ON_CE_COUNTER = 0x86
+IT_WAIT_ON_DE_COUNTER_DIFF = 0x88
+IT_GET_LOD_STATS = 0x8E
 
-IT_NAMES = {
-    IT_NOP: "NOP",
-    IT_SET_BASE: "SET_BASE",
-    IT_CLEAR_STATE: "CLEAR_STATE",
-    IT_DISPATCH_DIRECT: "DISPATCH_DIRECT",
-    IT_DISPATCH_INDIRECT: "DISPATCH_INDIRECT",
-    IT_WRITE_DATA: "WRITE_DATA",
-    IT_MEM_SEMAPHORE: "MEM_SEMAPHORE",
-    IT_WAIT_REG_MEM: "WAIT_REG_MEM",
-    IT_EVENT_WRITE: "EVENT_WRITE",
-    IT_EVENT_WRITE_EOP: "EVENT_WRITE_EOP",
-    IT_DMA_DATA: "DMA_DATA",
-    IT_SET_CONTEXT_REG: "SET_CONTEXT_REG",
-    IT_SET_SH_REG: "SET_SH_REG",
-    IT_SET_UCONFIG_REG: "SET_UCONFIG_REG",
-    IT_DRAW_INDEX_AUTO: "DRAW_INDEX_AUTO",
-    IT_DRAW_INDEX_2: "DRAW_INDEX_2",
-    IT_INDEX_TYPE: "INDEX_TYPE",
-}
+IT_NAMES = {v: k[3:].title().replace("_", "") for k, v in list(globals().items())
+            if k.startswith("IT_") and isinstance(v, int)}
+# A few names read better in their canonical forms.
+IT_NAMES.update({
+    IT_NOP: "NOP", IT_CP_DMA: "CommandProcessorDma", IT_PFP_SYNC_ME: "PfpSyncMe",
+    IT_DMA_DATA: "DmaData", IT_WRITE_DATA: "WriteData",
+    IT_DISPATCH_DIRECT: "DispatchDirect", IT_DISPATCH_INDIRECT: "DispatchIndirect",
+    IT_SET_SH_REG: "SetShReg", IT_SET_UCONFIG_REG: "SetUconfigReg",
+    IT_SET_CONTEXT_REG: "SetContextReg", IT_SET_CONFIG_REG: "SetConfigReg",
+    IT_EVENT_WRITE: "EventWrite", IT_EVENT_WRITE_EOP: "EventWriteEop",
+    IT_EVENT_WRITE_EOS: "EventWriteEos", IT_DRAW_INDEX_2: "DrawIndex2",
+    IT_DRAW_INDEX_AUTO: "DrawIndexAuto", IT_INDEX_TYPE: "IndexType",
+    IT_MEM_SEMAPHORE: "MemSemaphore", IT_WAIT_REG_MEM: "WaitRegMem",
+    IT_CLEAR_STATE: "ClearState", IT_SET_BASE: "SetBase",
+})
 
-# SH register offsets used by compute dispatch (CIK sh_reg block; the
-# compute program's resource registers live here). Offsets are register
-# indices within the SH block, as SET_SH_REG carries them.
+# SH register offsets used by compute dispatch (offsets within the SH
+# block, as SET_SH_REG carries them; block base 0x2C00 in the flat
+# register image). PROVISIONAL: carried from the CIK compute block,
+# re-verification against the PS4 register map is an open item.
 SH_COMPUTE_PGM_LO = 0x2C
 SH_COMPUTE_PGM_HI = 0x2D
 SH_COMPUTE_NUM_THREAD_X = 0x2E
@@ -75,7 +113,7 @@ class Packet:
 
     def __init__(self, ptype, opcode, body, offset):
         self.ptype = ptype
-        self.opcode = opcode
+        self.opcode = opcode      # type 3: IT opcode; type 0: base register
         self.body = body
         self.offset = offset
 
@@ -111,11 +149,12 @@ def decode(stream):
             packets.append(Packet(3, opcode, body, i))
             i += 1 + count
         elif ptype == 0:
-            count = ((header >> 16) & 0x3FFF) + 1
+            base = header & 0xFFFF                 # PS4 definition
+            count = ((header >> 16) & 0x3FFF) + 1  # body dwords
             body = stream[i + 1: i + 1 + count]
             if len(body) < count:
                 raise ValueError(f"truncated type-0 packet at dword {i}")
-            packets.append(Packet(0, (header >> 8) & 0xFF, body, i))
+            packets.append(Packet(0, base, body, i))
             i += 1 + count
         else:
             raise ValueError(f"type-1 packet at dword {i}: reserved, invalid in PM4")

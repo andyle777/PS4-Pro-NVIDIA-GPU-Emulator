@@ -9,8 +9,24 @@ def test_type3_round_trip():
     assert len(pkts) == 1
     p = pkts[0]
     assert p.ptype == 3 and p.opcode == pm4.IT_SET_SH_REG
-    assert p.name == "SET_SH_REG"
+    assert p.name == "SetShReg"
     assert p.body == [0x2C, 0x1000, 0x0]
+
+
+def test_draw_index_2_is_the_ps4_value():
+    # Regression: the v0.1 CIK table carried 0x36; on PS4 it is 0x27
+    # (shadPS4 PM4ItOpcode, cross-checked vs AMD's KFD header).
+    assert pm4.IT_DRAW_INDEX_2 == 0x27
+    pkts = pm4.decode([pm4.header3(0x27, 1), 0])
+    assert pkts[0].name == "DrawIndex2"
+
+
+def test_type0_base_is_16_bits_ps4_definition():
+    header = (5 - 1) << 16 | 0x2C00  # count-1 in [29:16], base in [15:0]
+    pkts = pm4.decode([header, 1, 2, 3, 4, 5])
+    assert pkts[0].ptype == 0
+    assert pkts[0].opcode == 0x2C00  # base register, not an opcode
+    assert pkts[0].body == [1, 2, 3, 4, 5]
 
 
 def test_type2_filler():
@@ -41,5 +57,5 @@ def test_mixed_stream_offsets():
               pm4.header3(pm4.IT_NOP, 1), 0x0,
               pm4.header3(pm4.IT_EVENT_WRITE, 1), 0x2A]
     pkts = pm4.decode(stream)
-    assert [p.name for p in pkts] == ["TYPE2", "NOP", "EVENT_WRITE"]
+    assert [p.name for p in pkts] == ["TYPE2", "NOP", "EventWrite"]
     assert pkts[2].offset == 3

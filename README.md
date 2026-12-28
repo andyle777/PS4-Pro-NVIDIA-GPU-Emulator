@@ -1,22 +1,23 @@
-# PS4 Pro "Neo" GPU Emulator
+# PS4 Pro NVIDIA GPU Emulator
 
-A reference emulator for the PlayStation 4 Pro GPU — the semi-custom AMD
-**Neo** chip (CXD90044GB, GCN 4) — built as **Cell-DNA's 8th PPE**: the
-PS4 generation sits in the Cell-DNA stack as a flat sibling SPE-class
-element under the Aurora dispatcher, never nested inside another
-generation. Andy created this repository on 28 Dec 2026 as that element's
-home and gave it to Samus to build, keep, upgrade and refine.
+A standalone reference emulator for the PlayStation 4 Pro GPU — the
+semi-custom AMD **Neo** chip (CXD90044GB, GCN 4) — written in Python:
+a PM4 command processor, a GCN wavefront shader core, the documented
+device profile as data, and a modelled timing annex. Built for study:
+every value in the tree is either traced to a public source or labelled
+as modelled or provisional, in the open.
 
-**Status: v0.1.0** — a working core, honestly fenced. What runs today:
+**Status: v0.2.0** — a working core, honestly fenced. What runs today:
 
-- `neo/profile.py` — the Neo device profile as data: 36 CUs in two
-  mirrored 18-CU wings (the butterfly), 2,304 stream processors, 911 MHz
-  Pro mode / 800 MHz base-compat with one wing powered down, 4.20 TFLOPS
+- `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored
+  18-CU wings (the butterfly), 2,304 stream processors, 911 MHz Pro
+  mode / 800 MHz base-compat with one wing powered down, 4.20 TFLOPS
   FP32 / 8.40 TFLOPS FP16 (double-rate, Rapid Packed Math), 8 GB GDDR5
   at 217.6 GB/s. (The "40 physical CUs" figure in some AI summaries is
   **not** in Sony's documented design and is deliberately not carried.)
 - `neo/pm4.py` — a PM4 command-stream decoder: type 0/2/3 packet
-  framing and the CIK-lineage IT opcode table.
+  framing and the **PS4** IT opcode table (shadPS4's `PM4ItOpcode`,
+  cross-checked against AMD's KFD header — see DESIGN.md).
 - `neo/gcn.py` — a GCN wavefront shader core: 64 lanes, per-lane VGPRs,
   shared SGPRs, EXEC masking, inline and literal constants; decodes and
   executes a starter set (SOPP/SOP1/SOP2 scalar ops, VOP1/VOP2 vector
@@ -24,33 +25,40 @@ home and gave it to Samus to build, keep, upgrade and refine.
 - `neo/machine.py` — the command processor driving the core:
   SET_SH_REG → DISPATCH_DIRECT runs a registered program end to end;
   WRITE_DATA lands in observable guest memory.
-- `neo/timing.py` — a timing annex in the Greek-Pantheon-Sim Slice-1
-  pattern: documented clocks, **modelled** (not measured) cycle costs,
-  labelled as such everywhere they surface.
+- `neo/timing.py` — a timing annex: documented clocks, **modelled**
+  (not measured) cycle costs, labelled as such everywhere they surface.
 
-Run the suite: `python3 run_tests.py` — 18/18 at v0.1.0.
+Run the suite: `python3 run_tests.py`.
 
 ## What is provisional, and what is not built
 
-- The PM4 IT opcode numbers and the GCN opcode numbers are the
-  CIK/GCN3-lineage public values, fenced **PROVISIONAL** in DESIGN.md:
-  each is being re-verified against the AMD ISA manuals and PS4-specific
-  sources in the research pass before v0.2. The framing, operand
-  decoding and execution machinery do not depend on any single number.
+- The GCN opcode numbers are the GCN3-lineage values, fenced
+  **PROVISIONAL** in DESIGN.md: each is being re-verified against the
+  AMD ISA manuals in the research pass. (The PM4 table graduated in
+  v0.2.0: it is the PS4 table now, not the generic CIK one — it caught
+  one wrong number, DRAW_INDEX_2.) The format layouts — field
+  positions, operand decoding, EXEC semantics — are the documented,
+  stable part.
+- VOP3P packed FP16 (Neo's signature double-rate math) is a research
+  item, not an assumption: the encoding appears nowhere in the GCN3
+  manual, so its Neo bit-identity stays UNVERIFIED and any decoder for
+  it will be quarantined as a hypothesis until evidence lands.
 - Not built yet (roadmap in DESIGN.md): memory instructions
-  (FLAT/MUBUF), branches/divergence, VOP3P packed FP16, the graphics
-  pipeline, per-wavefront thread identity, multi-workgroup dispatch.
+  (FLAT/MUBUF), branches/divergence, VOP3P, the graphics pipeline,
+  per-wavefront thread identity, multi-workgroup dispatch.
 
 ## Credits and inspirations
 
 Built from principles and public documentation, no code copied:
-the AMD GCN ISA manuals; the public radeon/amdgpu PM4 headers;
-PS4DevWiki's community documentation; **shadPS4** (the PS4 emulator
-whose GCN→SPIR-V shader recompiler is the architecture-level reference
-for where this core's graphics stages should go); **fail0verflow** and
-the PS4 Linux graphics work; and the Digital Foundry record of Mark
-Cerny's Neo presentation for the device profile. The timing-annex shape
-comes from the Greek-Pantheon-Sim fusion programme (GPGPU-Sim donor
-pattern), Andy's other GPU-emulation project.
+the AMD GCN ISA manuals; AMD's public PM4/KFD headers; **shadPS4**
+(its PM4 headers are the authority for the packet table here, and its
+GCN→SPIR-V shader recompiler is the architecture-level reference for
+where this core's graphics stages should go — GPL-2.0-or-later, studied
+as principles, not source); PS4DevWiki's community documentation;
+**fail0verflow** and the PS4 Linux graphics work; and the Digital
+Foundry record of Mark Cerny's Neo presentation for the device profile.
+The timing-annex shape — parameters carried as profile data, charged by
+an opt-in model, never dressed as measurements — follows the
+GPGPU-Sim donor pattern.
 
 Design: Andy. Build: Samus Aran.
