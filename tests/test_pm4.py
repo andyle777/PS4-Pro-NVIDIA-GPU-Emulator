@@ -29,6 +29,21 @@ def test_type0_base_is_16_bits_ps4_definition():
     assert pkts[0].body == [1, 2, 3, 4, 5]
 
 
+def test_type3_header_is_the_ps4_layout_hand_built():
+    # Pin the layout from raw bits, NOT via header3(): the v0.1/v0.2.0
+    # suite assembled and decoded with the same (desktop) layout and so
+    # could not catch the mismatch. PS4 type 3 [shadPS4/vid.h]:
+    # predicate bit 0, shader_type bit 1, opcode [15:8], count [29:16].
+    header = (3 << 30) | ((3 - 1) << 16) | (0x76 << 8) | (1 << 1)
+    pkts = pm4.decode([header, 0x40, 20, 22])
+    assert pkts[0].opcode == pm4.IT_SET_SH_REG
+    assert pkts[0].shader_type == 1
+    assert pkts[0].body == [0x40, 20, 22]
+    # And the desktop layout must NOT decode as the same packet: the
+    # desktop reading of these bits is a different opcode entirely.
+    assert ((header >> 22) & 0xFF) != pm4.IT_SET_SH_REG
+
+
 def test_type2_filler():
     pkts = pm4.decode([0x80000000, 0x80000000])
     assert len(pkts) == 2 and all(p.ptype == 2 for p in pkts)

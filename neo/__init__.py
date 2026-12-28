@@ -10,4 +10,4 @@ from .profile import NEO, MODES
 from .machine import Machine
 
 __all__ = ["NEO", "MODES", "Machine"]
-__version__ = "0.2.0"
+__version__ = "0.2.1"

@@ -72,10 +72,13 @@ class Machine:
         r = self.sh_regs
         pgm = (r.get(pm4.SH_COMPUTE_PGM_LO, 0)
                | (r.get(pm4.SH_COMPUTE_PGM_HI, 0) << 32)) & 0xFFFFFFFFFFFF
-        dims = (body[0], body[1], body[2]) if len(body) >= 3 else (
-            r.get(pm4.SH_COMPUTE_NUM_THREAD_X, 1),
-            r.get(pm4.SH_COMPUTE_NUM_THREAD_Y, 1),
-            r.get(pm4.SH_COMPUTE_NUM_THREAD_Z, 1))
+        # The PS4 DispatchDirect body is a fixed 4 dwords: dim_x, dim_y,
+        # dim_z, dispatch initiator. (The NUM_THREAD_* registers are the
+        # workgroup size, a different thing; v0.1 conflated them as a
+        # fallback -- removed, the packet contract is the body.)
+        if len(body) < 4:
+            raise ValueError(f"DispatchDirect body is {len(body)} dwords, wants 4")
+        dims = (body[0], body[1], body[2])
         if pgm not in self.programs:
             raise KeyError(f"dispatch to unregistered program at 0x{pgm:012X}")
         user_data = [r.get(pm4.SH_COMPUTE_USER_DATA_0 + i, 0) for i in range(16)]
@@ -85,6 +88,7 @@ class Machine:
         self.dispatches.append({
             "program": pgm,
             "dims": dims,
+            "initiator": body[3],
             "stats": dict(wf.stats),
             "cycles_modelled": cycles,
             "duration_ns_modelled": duration_ns(cycles, self.mode),

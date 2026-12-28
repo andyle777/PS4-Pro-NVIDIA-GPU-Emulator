@@ -10,9 +10,20 @@ exactly one entry carried here (DRAW_INDEX_2: 0x36 CIK, 0x27 PS4).
   type 0: register write -- base register in bits [15:0] (the PS4
           definition; older generic docs split this as 15 bits plus a
           flag), count in bits [29:16] as (dwords - 1), body follows
-  type 2: 0x80000000 -- filler/NOP packet, no body
-  type 3: bits [31:30] = 3, IT opcode in bits [29:22], body length in
-          bits [15:0] as (dwords - 1), body follows
+  type 2: 0x80000000 -- filler/NOP packet, no body (a desktop-family
+          behaviour; shadPS4 models only types 0 and 3, so PS4 streams
+          emitting type 2 in practice is UNVERIFIED -- kept, claimed
+          as nothing more)
+  type 3: the IT packets -- predicate in bit 0, shader_type in bit 1
+          (0 graphics, 1 compute), IT opcode in bits [15:8], count in
+          bits [29:16] as (dwords - 1), type in bits [31:30] = 3.
+          NOTE: this is the PS4 layout, and it is NOT the desktop PM4
+          layout (opcode [27:22], count [15:0]). v0.1/v0.2.0 of this
+          module used the desktop layout and were self-consistently
+          wrong -- their tests assembled and decoded with the same
+          layout. Corrected in v0.2.1 against shadPS4's header
+          definition and the kernel vid.h macros; the suite now pins
+          the layout with hand-built raw headers.
 """
 
 # PS4 IT opcodes (shadPS4 PM4ItOpcode; cross-checked vs AMD KFD).
@@ -109,13 +120,14 @@ SH_COMPUTE_USER_DATA_0 = 0x40  # 0x40..0x4F: user data SGPRs 0..15
 
 
 class Packet:
-    __slots__ = ("ptype", "opcode", "body", "offset")
+    __slots__ = ("ptype", "opcode", "body", "offset", "shader_type")
 
-    def __init__(self, ptype, opcode, body, offset):
+    def __init__(self, ptype, opcode, body, offset, shader_type=None):
         self.ptype = ptype
         self.opcode = opcode      # type 3: IT opcode; type 0: base register
         self.body = body
         self.offset = offset
+        self.shader_type = shader_type  # type 3 only: 0 graphics, 1 compute
 
     @property
     def name(self):
@@ -140,13 +152,13 @@ def decode(stream):
             packets.append(Packet(2, None, [], i))
             i += 1
         elif ptype == 3:
-            opcode = (header >> 22) & 0xFF
-            count = (header & 0xFFFF) + 1  # body dwords
+            opcode = (header >> 8) & 0xFF                    # PS4 layout
+            count = ((header >> 16) & 0x3FFF) + 1            # body dwords
             body = stream[i + 1: i + 1 + count]
             if len(body) < count:
                 raise ValueError(f"truncated type-3 packet at dword {i}: "
                                  f"wants {count} body dwords, has {len(body)}")
-            packets.append(Packet(3, opcode, body, i))
+            packets.append(Packet(3, opcode, body, i, shader_type=(header >> 1) & 1))
             i += 1 + count
         elif ptype == 0:
             base = header & 0xFFFF                 # PS4 definition
@@ -161,6 +173,7 @@ def decode(stream):
     return packets
 
 
-def header3(opcode, body_dwords):
-    """Assemble a type-3 header (for tests and tooling)."""
-    return (3 << 30) | ((opcode & 0xFF) << 22) | ((body_dwords - 1) & 0xFFFF)
+def header3(opcode, body_dwords, shader_type=0):
+    """Assemble a PS4 type-3 header (for tests and tooling)."""
+    return ((3 << 30) | (((body_dwords - 1) & 0x3FFF) << 16)
+            | ((opcode & 0xFF) << 8) | ((shader_type & 1) << 1))

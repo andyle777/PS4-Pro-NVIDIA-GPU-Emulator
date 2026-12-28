@@ -32,6 +32,14 @@ dressed as measurements.
   caught one error in the v0.1 CIK table: DRAW_INDEX_2 is 0x27 on PS4,
   not 0x36. Type-0 packets follow the PS4 definition (base = bits
   [15:0], count = bits [29:16]).
+- PM4 type-3 header layout: **corrected in v0.2.1.** v0.1/v0.2.0 decoded
+  the desktop layout (opcode [27:22], count [15:0]); the PS4 layout is
+  predicate bit 0, shader_type bit 1, opcode [15:8], count [29:16]
+  (shadPS4's header definition; the kernel's vid.h macros agree). The
+  old suite could not catch it — it assembled headers with the same
+  wrong layout it decoded with. The suite now pins the layout with a
+  hand-built raw header. Recorded as an audit trail, not edited away:
+  a self-consistent test suite is not verification.
 - GCN opcode numbers (SOP1 s_mov_b32=3, SOP2 s_add_u32=0/s_sub_u32=1,
   SOPP s_nop=0/s_endpgm=1, VOP1 v_mov_b32=1, VOP2 v_add_f32=3,
   v_sub_f32=4, v_mul_f32=7, v_add_i32=25, v_sub_i32=26): GCN3-lineage
