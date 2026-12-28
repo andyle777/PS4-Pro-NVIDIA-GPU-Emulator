@@ -7,7 +7,9 @@ device profile as data, and a modelled timing annex. Built for study:
 every value in the tree is either traced to a public source or labelled
 as modelled or provisional, in the open.
 
-**Status: v0.2.2** — a working core, honestly fenced. What runs today:
+**Status: v0.2.2** — a working core, honestly fenced. The `c3353dbd` release records 23/23 tests, including final wavefront-state observability and inline-float regression coverage. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU.
+
+What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored
   18-CU wings (the butterfly), 2,304 stream processors, 911 MHz Pro
