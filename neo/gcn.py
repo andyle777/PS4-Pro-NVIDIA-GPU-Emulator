@@ -37,7 +37,12 @@ SRC_EXEC_HI = 127
 SRC_LITERAL = 255     # 32-bit literal in the following dword
 
 # Opcode tables (PROVISIONAL -- see module docstring).
-SOPP_OPS = {0: "s_nop", 1: "s_endpgm"}
+SOPP_OPS = {0: "s_nop", 1: "s_endpgm", 12: "s_waitcnt"}
+# s_waitcnt = 12 (0x0C) is not from memory: AMD's GCN ISA manuals list
+# it there, LLVM's SOPInstructions.td defines S_WAITCNT as SOPP 0x0C,
+# and the CLRX GCN opcode tables agree across GCN 1.0-1.4. It is a
+# synchronisation instruction, executed here as a logged no-op (see
+# Wavefront.simplifications and UPGRADE-INTEL.md item 17).
 SOP1_OPS = {3: "s_mov_b32"}
 SOP2_OPS = {0: "s_add_u32", 1: "s_sub_u32"}
 VOP1_OPS = {1: "v_mov_b32"}
@@ -72,6 +77,11 @@ class Wavefront:
         self.pc = 0               # byte offset into the program
         self.halted = False
         self.stats = {"scalar": 0, "vector": 0, "instructions": 0}
+        # Synchronisation simplifications this wavefront relied on
+        # (UPGRADE-INTEL.md item 17): every instruction the synchronous
+        # interpreter no-ops instead of modelling is logged here, so
+        # the simplifications are auditable, never silent.
+        self.simplifications = []
 
     # -- operand reads -------------------------------------------------
     def read_scalar(self, code, literal=None):
@@ -153,6 +163,19 @@ class ShaderCore:
                 wf.halted = True
             elif name == "s_nop":
                 pass
+            elif name == "s_waitcnt":
+                # The correct first approximation for a synchronous
+                # interpreter (research report section 3.4): every
+                # prior instruction has already completed, so the
+                # wait is satisfied by construction. Logged, per
+                # UPGRADE-INTEL.md item 17 -- never silent.
+                wf.simplifications.append({
+                    "instruction": "s_waitcnt",
+                    "simm16": dw & 0xFFFF,
+                    "pc": wf.pc,
+                    "simplification": "no-op: synchronous interpreter, "
+                                      "all prior work complete at issue",
+                })
             else:
                 raise ValueError(f"unsupported SOPP op {op} at pc={wf.pc}")
             wf.stats["scalar"] += 1

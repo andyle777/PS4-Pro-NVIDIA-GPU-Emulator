@@ -11,6 +11,8 @@ as modelled or provisional, in the open.
 
 **28 Dec 2026 maintenance:** Leia's P2 fix landed on top of `c3353dbd` (live head `a529f16c`); the suite stands at 26/26. The emulator remains standalone, and the SH_COMPUTE_* offsets remain provisional.
 
+**29 Dec 2026 (v0.3 items 12–13):** the suite was run for the first time under the lifted execution-risk gate — baseline 26/26, re-established by execution. Item 12 landed: a synchronisation simplification log (WaitRegMem satisfied immediately, AcquireMem/ReleaseMem no-ops, `s_waitcnt` a logged no-op — SOPP opcode 12, verified against the ISA manuals/LLVM) plus the PR #35 parser audit on the PM4 walker (header counts validated against the remaining stream before slicing; fixed-shape packet bodies validated before indexing). Item 13 landed: the timing-annex switch (`Machine(timing_annex=…)` / `NEO_TIMING_ANNEX`, default off) with per-class costs at the existing modelled values and a tested off-state equivalence, plus FP32 last-bit chain vectors. Suite: 42/42.
+
 What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored

@@ -141,7 +141,20 @@ class Packet:
 
 def decode(stream):
     """Decode a PM4 dword stream into Packets. Raises ValueError on a
-    truncated or malformed stream -- a command processor must not guess."""
+    truncated or malformed stream -- a command processor must not guess.
+
+    Parser audit (UPGRADE-INTEL.md item 14, the PR #35 rule -- a GPU
+    command processor parses untrusted binaries, so every length field
+    from the stream is validated before it drives an index or a slice):
+    the only length field in PM4 framing is the header count, 14 bits
+    wide in both the type-0 and type-3 PS4 layouts, so a packet body
+    is at most 16384 dwords. That count is checked against the dwords
+    actually remaining in the stream BEFORE the body slice is taken;
+    no slice, index or loop in this module is driven by an unchecked
+    count. Packet bodies are then consumed by the machine, which
+    validates each fixed-shape body it indexes (DispatchDirect is
+    exactly 4 dwords; WriteData needs at least its 3 control/address
+    dwords) -- see neo/machine.py."""
     packets = []
     i = 0
     n = len(stream)
@@ -154,18 +167,21 @@ def decode(stream):
         elif ptype == 3:
             opcode = (header >> 8) & 0xFF                    # PS4 layout
             count = ((header >> 16) & 0x3FFF) + 1            # body dwords
-            body = stream[i + 1: i + 1 + count]
-            if len(body) < count:
+            if count > n - (i + 1):
                 raise ValueError(f"truncated type-3 packet at dword {i}: "
-                                 f"wants {count} body dwords, has {len(body)}")
+                                 f"wants {count} body dwords, "
+                                 f"has {n - (i + 1)}")
+            body = stream[i + 1: i + 1 + count]
             packets.append(Packet(3, opcode, body, i, shader_type=(header >> 1) & 1))
             i += 1 + count
         elif ptype == 0:
             base = header & 0xFFFF                 # PS4 definition
             count = ((header >> 16) & 0x3FFF) + 1  # body dwords
+            if count > n - (i + 1):
+                raise ValueError(f"truncated type-0 packet at dword {i}: "
+                                 f"wants {count} body dwords, "
+                                 f"has {n - (i + 1)}")
             body = stream[i + 1: i + 1 + count]
-            if len(body) < count:
-                raise ValueError(f"truncated type-0 packet at dword {i}")
             packets.append(Packet(0, base, body, i))
             i += 1 + count
         else:
@@ -174,6 +190,14 @@ def decode(stream):
 
 
 def header3(opcode, body_dwords, shader_type=0):
-    """Assemble a PS4 type-3 header (for tests and tooling)."""
+    """Assemble a PS4 type-3 header (for tests and tooling).
+
+    body_dwords must fit the 14-bit count field (1..16384); anything
+    else is refused here rather than silently truncated into a header
+    that decodes as a different packet (the same PR #35 audit rule as
+    decode(), applied to the producing side)."""
+    if not 1 <= body_dwords <= 0x4000:
+        raise ValueError(f"header3 body_dwords {body_dwords} does not fit "
+                         f"the 14-bit count field (1..16384)")
     return ((3 << 30) | (((body_dwords - 1) & 0x3FFF) << 16)
             | ((opcode & 0xFF) << 8) | ((shader_type & 1) << 1))
