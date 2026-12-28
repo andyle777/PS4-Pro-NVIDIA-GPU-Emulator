@@ -7,7 +7,7 @@ device profile as data, and a modelled timing annex. Built for study:
 every value in the tree is either traced to a public source or labelled
 as modelled or provisional, in the open.
 
-**Status: v0.2.1** — a working core, honestly fenced. What runs today:
+**Status: v0.2.2** — a working core, honestly fenced. What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored
   18-CU wings (the butterfly), 2,304 stream processors, 911 MHz Pro

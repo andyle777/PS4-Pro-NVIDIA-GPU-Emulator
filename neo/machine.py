@@ -26,6 +26,9 @@ class Machine:
         self.mode = mode
         self.events = []
         self.dispatches = []
+        # Observability: the most recent wavefront's core, exposed the
+        # way a debugger reads final register state after a dispatch.
+        self.last_core = None
 
     def register_program(self, address, dwords):
         self.programs[address & 0xFFFFFFFFFFFF] = dwords
@@ -84,6 +87,7 @@ class Machine:
         user_data = [r.get(pm4.SH_COMPUTE_USER_DATA_0 + i, 0) for i in range(16)]
         core = ShaderCore(self.programs[pgm], sgpr_init=user_data)
         wf = core.run()
+        self.last_core = core
         cycles = cycles_for(wf.stats)
         self.dispatches.append({
             "program": pgm,
