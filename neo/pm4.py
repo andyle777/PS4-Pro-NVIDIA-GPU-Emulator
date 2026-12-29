@@ -117,6 +117,68 @@ SH_COMPUTE_NUM_THREAD_X = 0x2E
 SH_COMPUTE_NUM_THREAD_Y = 0x2F
 SH_COMPUTE_NUM_THREAD_Z = 0x30
 SH_COMPUTE_USER_DATA_0 = 0x40  # 0x40..0x4F: user data SGPRs 0..15
+# PGM_RSRC1/RSRC2 follow NUM_THREAD_Z in this block layout.
+# PROVISIONAL, same fence as the rest of the SH_COMPUTE_* offsets.
+SH_COMPUTE_PGM_RSRC1 = 0x31
+SH_COMPUTE_PGM_RSRC2 = 0x32
+
+# The flat register image (UPGRADE-INTEL.md section 2.7; v0.3 item 8):
+# one register file, blocks at fixed dword offsets -- Config from
+# 0x2000, SH (per-stage shader blocks) from 0x2C00, Context from
+# 0xA000 [shadPS4's register-image model]. The SH_COMPUTE_* offsets
+# above are offsets within the SH block; their flat addresses are
+# SH_BLOCK_BASE + offset.
+CONFIG_BLOCK_BASE = 0x2000
+SH_BLOCK_BASE = 0x2C00
+CONTEXT_BLOCK_BASE = 0xA000
+
+
+def flat_address(block_base, offset):
+    return block_base + offset
+
+
+def sh_flat(offset):
+    """Flat-image address of an SH-block offset (e.g. SH_COMPUTE_*)."""
+    return SH_BLOCK_BASE + offset
+
+
+def pgm_address_words(address):
+    """The (lo, hi) PGM register words for a program address: the
+    registers hold `address >> 8` (shader code is 256-byte aligned),
+    split into lo/hi dwords."""
+    stored = (address >> 8) & 0xFFFFFFFFFF  # 48-bit address >> 8: 40 bits
+    return stored & 0xFFFFFFFF, (stored >> 32) & 0xFFFFFFFF
+
+
+def pgm_address_from_words(lo, hi):
+    """Reconstruct the program address from the PGM lo/hi registers:
+    the stored value is `address >> 8`, so shift back."""
+    return ((((hi & 0xFFFFFFFF) << 32) | (lo & 0xFFFFFFFF)) << 8) & 0xFFFFFFFFFFFF
+
+
+# PGM_RSRC field layouts (GCN-documented bit positions; the counts the
+# machine sizes register files from, UPGRADE-INTEL.md section 2.7).
+# RSRC1: VGPRS in bits [5:0], allocation granularity 4;
+#        SGPRS in bits [13:6], allocation granularity 8.
+# RSRC2: USER_SGPR in bits [5:1] (how many of the 16 user-data
+#        registers are loaded into SGPRs 0..15 at launch);
+#        LDS_SIZE in bits [22:15] (carried raw -- no consumer yet
+#        charges or allocates from it, per the carried-not-charged
+#        rule in UPGRADE-INTEL.md section 1.2 item 6).
+
+def pgm_rsrc1_counts(rsrc1):
+    return {
+        "vgprs": ((rsrc1 & 0x3F) + 1) * 4,
+        "sgprs": (((rsrc1 >> 6) & 0xFF) + 1) * 8,
+    }
+
+
+def pgm_rsrc2_user_sgpr(rsrc2):
+    return (rsrc2 >> 1) & 0x1F
+
+
+def pgm_rsrc2_lds_size(rsrc2):
+    return (rsrc2 >> 15) & 0xFF
 
 
 class Packet:

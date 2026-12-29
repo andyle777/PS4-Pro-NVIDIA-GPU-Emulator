@@ -8,8 +8,18 @@ Synchronisation packets/instructions the synchronous machine satisfies
 trivially are recorded separately, in `Machine.simplifications`
 (UPGRADE-INTEL.md item 17).
 
+Register state is one flat image (UPGRADE-INTEL.md section 2.7; v0.3
+item 8): a single dict keyed by flat dword address, with the Config
+block at 0x2000, the SH block at 0x2C00 and the Context block at
+0xA000. Set*Reg packets write at block base + offset; type-0 packets
+write at their base directly. `sh_regs` / `context_regs` remain as
+block views over the image (offset-keyed, the way the v0.1 code read
+them). The uconfig block's base is not in the section 2.7 record, so
+uconfig registers keep their own offset-keyed dict rather than being
+assigned an invented place in the image.
+
 Named v0.1 limits (DESIGN.md roadmap): one wavefront per dispatch
-(workgroup dimensions are recorded from the registers, per-wavefront
+(workgroup dimensions are recorded from the packet body, per-wavefront
 thread identity is not yet injected), programs are supplied by the
 harness keyed by their 48-bit PGM address, no graphics pipeline yet.
 """
@@ -19,6 +29,40 @@ from .gcn import ShaderCore
 from .timing import (annex_enabled, cycles_by_class, cycles_for,
                     cycles_for_per_class, duration_ns)
 
+FULL_SGPRS = 128   # the wavefront's full scalar register file
+FULL_VGPRS = 256   # the wavefront's full vector register file
+
+
+class _BlockView:
+    """An offset-keyed live view of one block of the flat register
+    image: reads and writes go to image[block_base + offset]."""
+
+    def __init__(self, image, block_base):
+        self._image = image
+        self._base = block_base
+
+    def __getitem__(self, offset):
+        return self._image[self._base + offset]
+
+    def __setitem__(self, offset, value):
+        self._image[self._base + offset] = value
+
+    def __contains__(self, offset):
+        return (self._base + offset) in self._image
+
+    def get(self, offset, default=None):
+        return self._image.get(self._base + offset, default)
+
+    def keys(self):
+        return [a - self._base for a in self._image
+                if self._base <= a < self._base + 0x1000]
+
+    def items(self):
+        return [(k, self[k]) for k in self.keys()]
+
+    def __repr__(self):
+        return f"<BlockView base=0x{self._base:04X} {dict(self.items())}>"
+
 
 class Machine:
     def __init__(self, programs=None, mode="pro", timing_annex=None):
@@ -26,9 +70,11 @@ class Machine:
         # section 1.2 item 5). None (default) defers to the
         # NEO_TIMING_ANNEX environment variable, itself default OFF;
         # True/False set the switch explicitly for this machine.
-        self.sh_regs = {}
-        self.uconfig_regs = {}
-        self.context_regs = {}
+        self.reg_image = {}         # flat dword address -> dword value
+        self.sh_regs = _BlockView(self.reg_image, pm4.SH_BLOCK_BASE)
+        self.context_regs = _BlockView(self.reg_image, pm4.CONTEXT_BLOCK_BASE)
+        self.config_regs = _BlockView(self.reg_image, pm4.CONFIG_BLOCK_BASE)
+        self.uconfig_regs = {}      # no sourced block base yet (see header)
         self.memory = {}            # dword address -> dword value
         self.programs = programs or {}   # 48-bit address -> [dwords]
         self.mode = mode
@@ -64,11 +110,16 @@ class Machine:
         })
 
     def _exec(self, pkt):
+        if pkt.ptype == 0:
+            # Type-0 register write: the base IS a flat-image address.
+            for i, v in enumerate(pkt.body):
+                self.reg_image[pkt.opcode + i] = v
+            return
         if pkt.ptype != 3:
             return
         op, body = pkt.opcode, pkt.body
         if op in (pm4.IT_SET_SH_REG, pm4.IT_SET_UCONFIG_REG,
-                  pm4.IT_SET_CONTEXT_REG):
+                  pm4.IT_SET_CONTEXT_REG, pm4.IT_SET_CONFIG_REG):
             # Parser audit (item 14): decode() guarantees at least one
             # body dword, but a Packet built by hand must not index
             # body[0] unchecked either.
@@ -76,11 +127,15 @@ class Machine:
                 raise ValueError(f"{pkt.name} packet with empty body: "
                                  f"no reg_offset dword")
             offset = body[0] & 0xFFFF  # reg_offset lives in bits [15:0]
-            regs = {pm4.IT_SET_SH_REG: self.sh_regs,
-                    pm4.IT_SET_UCONFIG_REG: self.uconfig_regs,
-                    pm4.IT_SET_CONTEXT_REG: self.context_regs}[op]
-            for i, v in enumerate(body[1:]):
-                regs[offset + i] = v
+            if op == pm4.IT_SET_UCONFIG_REG:
+                for i, v in enumerate(body[1:]):
+                    self.uconfig_regs[offset + i] = v
+            else:
+                base = {pm4.IT_SET_SH_REG: pm4.SH_BLOCK_BASE,
+                        pm4.IT_SET_CONTEXT_REG: pm4.CONTEXT_BLOCK_BASE,
+                        pm4.IT_SET_CONFIG_REG: pm4.CONFIG_BLOCK_BASE}[op]
+                for i, v in enumerate(body[1:]):
+                    self.reg_image[base + offset + i] = v
         elif op == pm4.IT_WRITE_DATA:
             # body: [control, addr_lo, addr_hi, data...] -- the three
             # leading dwords are indexed, so they are validated first
@@ -119,10 +174,14 @@ class Machine:
         else:
             self.events.append((f"UNHANDLED_{pkt.name}", list(body)))
 
+    def _sh(self, offset):
+        return self.reg_image.get(pm4.sh_flat(offset), 0)
+
     def _dispatch(self, body):
-        r = self.sh_regs
-        pgm = (r.get(pm4.SH_COMPUTE_PGM_LO, 0)
-               | (r.get(pm4.SH_COMPUTE_PGM_HI, 0) << 32)) & 0xFFFFFFFFFFFF
+        # The PGM registers hold `address >> 8` (section 2.7): the
+        # stored lo/hi pair is shifted back to the program address.
+        pgm = pm4.pgm_address_from_words(self._sh(pm4.SH_COMPUTE_PGM_LO),
+                                         self._sh(pm4.SH_COMPUTE_PGM_HI))
         # The PS4 DispatchDirect body is a fixed 4 dwords: dim_x, dim_y,
         # dim_z, dispatch initiator. (The NUM_THREAD_* registers are the
         # workgroup size, a different thing; v0.1 conflated them as a
@@ -132,8 +191,33 @@ class Machine:
         dims = (body[0], body[1], body[2])
         if pgm not in self.programs:
             raise KeyError(f"dispatch to unregistered program at 0x{pgm:012X}")
-        user_data = [r.get(pm4.SH_COMPUTE_USER_DATA_0 + i, 0) for i in range(16)]
-        core = ShaderCore(self.programs[pgm], sgpr_init=user_data)
+        # Resource counts (item 8): when PGM_RSRC1 was written, its
+        # VGPR/SGPR counts size this launch's register files; when it
+        # was not, the launch gets the full files. RSRC2's LDS_SIZE is
+        # carried in the record, not allocated (no LDS consumer yet).
+        rsrc1_flat = pm4.sh_flat(pm4.SH_COMPUTE_PGM_RSRC1)
+        rsrc2_flat = pm4.sh_flat(pm4.SH_COMPUTE_PGM_RSRC2)
+        if rsrc1_flat in self.reg_image:
+            counts = pm4.pgm_rsrc1_counts(self.reg_image[rsrc1_flat])
+            sgpr_count, vgpr_count = counts["sgprs"], counts["vgprs"]
+        else:
+            sgpr_count, vgpr_count = FULL_SGPRS, FULL_VGPRS
+        # USER_SGPR-gated user data (item 9): when PGM_RSRC2 was
+        # written, exactly its USER_SGPR field of the 16 user-data
+        # registers is loaded into SGPRs 0..15 at launch (the field is
+        # 5 bits and can name more than 16; the stage has only 16
+        # user-data registers, so the load is capped there). When
+        # RSRC2 was not written, all 16 load -- the pre-item-9
+        # behaviour, kept for streams that never model RSRC2.
+        if rsrc2_flat in self.reg_image:
+            user_sgpr = min(pm4.pgm_rsrc2_user_sgpr(self.reg_image[rsrc2_flat]), 16)
+            lds_size = pm4.pgm_rsrc2_lds_size(self.reg_image[rsrc2_flat])
+        else:
+            user_sgpr, lds_size = 16, None
+        user_data = [self._sh(pm4.SH_COMPUTE_USER_DATA_0 + i)
+                     for i in range(user_sgpr)]
+        core = ShaderCore(self.programs[pgm], sgpr_init=user_data,
+                          sgpr_count=sgpr_count, vgpr_count=vgpr_count)
         wf = core.run()
         self.last_core = core
         # Surface the wavefront's synchronisation simplifications in
@@ -164,6 +248,12 @@ class Machine:
             "duration_ns_modelled": duration_ns(cycles, self.mode),
             "timing_annex": annex,
             "simplifications": wf_simplifications,
+            "resources": {
+                "sgprs": sgpr_count,
+                "vgprs": vgpr_count,
+                "user_sgpr": user_sgpr,
+                "lds_size": lds_size,
+            },
             "wavefront": wf,
         }
         if annex:

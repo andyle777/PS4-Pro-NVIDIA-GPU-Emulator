@@ -66,12 +66,18 @@ def bits_of_f32(x):
 class Wavefront:
     """One 64-lane wavefront: VGPRs are per-lane, SGPRs are shared."""
 
-    def __init__(self, sgpr_init=None):
-        self.sgpr = [0] * 128
+    def __init__(self, sgpr_init=None, sgpr_count=128, vgpr_count=256):
+        # Register-file sizes are per-launch (UPGRADE-INTEL.md section
+        # 2.7): the machine sizes them from the stage's PGM_RSRC1
+        # counts when those registers are set, and passes the full
+        # file (128 SGPRs / 256 VGPRs, the defaults here) when they
+        # are not.
+        self.sgpr = [0] * sgpr_count
         if sgpr_init:
             for i, v in enumerate(sgpr_init):
-                self.sgpr[i] = v & MASK32
-        self.vgpr = [[0] * 256 for _ in range(LANES)]
+                if i < sgpr_count:
+                    self.sgpr[i] = v & MASK32
+        self.vgpr = [[0] * vgpr_count for _ in range(LANES)]
         self.exec_mask = (1 << LANES) - 1
         self.vcc = 0
         self.pc = 0               # byte offset into the program
@@ -131,9 +137,10 @@ class Wavefront:
 class ShaderCore:
     """Executes a program (list of dwords) on one wavefront."""
 
-    def __init__(self, program, sgpr_init=None):
+    def __init__(self, program, sgpr_init=None, sgpr_count=128, vgpr_count=256):
         self.program = program
-        self.wf = Wavefront(sgpr_init)
+        self.wf = Wavefront(sgpr_init, sgpr_count=sgpr_count,
+                            vgpr_count=vgpr_count)
 
     def run(self, max_instructions=100000):
         wf = self.wf

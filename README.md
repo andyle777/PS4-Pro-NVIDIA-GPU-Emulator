@@ -15,6 +15,8 @@ as modelled or provisional, in the open.
 
 **29 Dec 2026 (v0.3 item 11):** the GCN disassembler landed ahead of any new opcode families — `decode_instruction` / `disassemble` / `assemble` in `neo/gcn.py` cover exactly the executor's formats and tables (SOPP/SOP1/SOP2/VOP1/VOP2, inline and literal constants), and the round-trip test (decode → print → re-encode → byte-equal, over a corpus using every supported instruction and operand form) is the decoder's acceptance test. VOP3P stays quarantined: no decoder for it exists here, disassembler or otherwise. Suite: 48/48.
 
+**29 Dec 2026 (v0.3 items 8–9):** the register file is now one flat image (`Machine.reg_image`) with the hardware block bases — Config 0x2000, SH 0x2C00, Context 0xA000 — and the compute stage block expressed in it (Set*Reg writes land at block base + offset, type-0 packets write at their flat base; the uconfig block keeps its own dict, as its base is not in the sourced record). The PGM registers now carry `address >> 8` semantics in dispatch, as the hardware holds them. PGM_RSRC1's VGPR/SGPR counts, when written, size the launch's register files (full 128/256 files when unwritten), and PGM_RSRC2's USER_SGPR field gates user-data loading: exactly that many of the 16 user-data registers load into SGPRs 0–15 at dispatch (all 16 when RSRC2 is unwritten; LDS_SIZE is carried in the dispatch record, not yet allocated). The existing dispatch tests were re-based onto the `>> 8` PGM semantics. Suite: 58/58.
+
 What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored

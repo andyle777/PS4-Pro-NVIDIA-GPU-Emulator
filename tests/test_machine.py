@@ -19,11 +19,14 @@ def shader():
 
 
 def stream_for(user=(20, 22)):
+    # The PGM registers hold the address >> 8 (UPGRADE-INTEL.md
+    # section 2.7), split lo/hi by pm4.pgm_address_words.
+    lo, hi = pm4.pgm_address_words(PGM)
     s = []
     s += [pm4.header3(pm4.IT_SET_SH_REG, 3),
-          pm4.SH_COMPUTE_PGM_LO, PGM & 0xFFFFFFFF, (PGM >> 32) & 0xFFFF]
+          pm4.SH_COMPUTE_PGM_LO, lo, hi]
     s += [pm4.header3(pm4.IT_SET_SH_REG, 2),
-          pm4.SH_COMPUTE_PGM_HI, (PGM >> 32) & 0xFFFFFFFF]
+          pm4.SH_COMPUTE_PGM_HI, hi]
     s += [pm4.header3(pm4.IT_SET_SH_REG, 3),
           pm4.SH_COMPUTE_USER_DATA_0, user[0], user[1]]
     # DispatchDirect body: dim_x, dim_y, dim_z, dispatch initiator.

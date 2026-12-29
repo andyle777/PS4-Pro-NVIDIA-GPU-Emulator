@@ -31,8 +31,9 @@ def shader():
 
 def stream_for():
     s = []
+    lo, hi = pm4.pgm_address_words(PGM)  # PGM registers hold address >> 8
     s += [pm4.header3(pm4.IT_SET_SH_REG, 3),
-          pm4.SH_COMPUTE_PGM_LO, PGM & 0xFFFFFFFF, (PGM >> 32) & 0xFFFF]
+          pm4.SH_COMPUTE_PGM_LO, lo, hi]
     s += [pm4.header3(pm4.IT_SET_SH_REG, 3),
           pm4.SH_COMPUTE_USER_DATA_0, 20, 22]
     s += [pm4.header3(pm4.IT_DISPATCH_DIRECT, 4), 1, 1, 1, 0]
