@@ -17,7 +17,9 @@ as modelled or provisional, in the open.
 
 **29 Dec 2026 (v0.3 items 8–9):** the register file is now one flat image (`Machine.reg_image`) with the hardware block bases — Config 0x2000, SH 0x2C00, Context 0xA000 — and the compute stage block expressed in it (Set*Reg writes land at block base + offset, type-0 packets write at their flat base; the uconfig block keeps its own dict, as its base is not in the sourced record). The PGM registers now carry `address >> 8` semantics in dispatch, as the hardware holds them. PGM_RSRC1's VGPR/SGPR counts, when written, size the launch's register files (full 128/256 files when unwritten), and PGM_RSRC2's USER_SGPR field gates user-data loading: exactly that many of the 16 user-data registers load into SGPRs 0–15 at dispatch (all 16 when RSRC2 is unwritten; LDS_SIZE is carried in the dispatch record, not yet allocated). The existing dispatch tests were re-based onto the `>> 8` PGM semantics. Suite: 58/58.
 
-**29 Dec 2026 (v0.3 item 10):** the `Shdr` container loader landed (`neo/shdr.py`) — programs now arrive the way the hardware receives them. It parses the file header (magic 0x72646853), the common data (shader size, input-usage-slot count, embedded constant-buffer and scratch sizes), the compute stage register block and the input-usage slots, with every length field validated against the buffer end before it drives an offset or a slice (the item-12 parser-audit rule, applied to the loader as promised). `stage_shdr` registers the code in a machine and stages the register block into the flat image, PGM rewritten for the load address. Acceptance: a hand-built PM4 stream (SetShReg → DispatchDirect → EventWriteEop) runs the staged kernel, the EOP event fires, and the wavefront results and guest memory match the bare-kernel run (this core has no shader memory instructions yet, so the memory match is the machine's WriteData guest memory). Suite: 64/64.
+**29 Dec 2026 (v0.3 item 10):** the `Shdr` container loader landed (`neo/shdr.py`) — programs now arrive the way the hardware receives them. It parses the file header (magic 0x72646853), the common data (shader size, input-usage-slot count, embedded constant-buffer and scratch sizes), the compute stage register block and the input-usage slots, with every length field validated against the buffer end before it drives an offset or a slice (the item-12 parser-audit rule, applied to the loader as promised). `stage_shdr` registers the code in a machine and stages the register block into the flat image, PGM rewritten for the load address. Acceptance: a hand-built PM4 stream (SetShReg → DispatchDirect → EventWriteEop) runs the staged kernel, the EOP event fires, and the wavefront results and guest memory match the bare-kernel run (at the time this core had no shader memory instructions, so the memory match was the machine's WriteData guest memory — closed at full width by the shader-memory landing below). Suite: 64/64.
+
+**29 Dec 2026 (shader memory — FLAT/GLOBAL):** the core has a memory path. The FLAT format — one 64-bit encoding, the SEG field selecting flat vs global addressing, field layout from the research report's ISA record (§3.3) — executes per-lane loads and stores against the machine's guest memory: FLAT UBYTE/SBYTE/USHORT/SSHORT/DWORD×1–4 with 64-bit VGPR-pair addresses and a 12-bit unsigned offset; GLOBAL with an SGPR-pair base plus a per-lane signed VGPR offset and 13-bit signed offset (or the pair form with SADDR off). EXEC-masked lanes do not access memory; unwritten and bad addresses read as zero and suppress writes. The machine hands its WriteData dict to the core at dispatch, so shader traffic and command-processor traffic share one address space, and the item-10 acceptance now runs at full width: a staged `Shdr` memory kernel's guest memory matches the bare run exactly, as does a PM4-dispatched one. The disassembler/assembler cover the format under the same round-trip rule. Not built, named rather than silent: MUBUF/MTBUF buffer instructions (the V# descriptor bit layout is not in this tree's sourced record, so no decoder is built on a guess), the FLAT atomic set, and the scratch and LDS segments, which refuse rather than approximate an aperture this machine does not model. The FLAT opcode numbers join the provisional register in DESIGN.md; the field layout is the documented part. Suite: 79/79.
 
 What runs today:
 
@@ -33,10 +35,11 @@ What runs today:
 - `neo/gcn.py` — a GCN wavefront shader core: 64 lanes, per-lane VGPRs,
   shared SGPRs, EXEC masking, inline and literal constants; decodes and
   executes a starter set (SOPP/SOP1/SOP2 scalar ops, VOP1/VOP2 vector
-  integer and float ops).
+  integer and float ops) plus FLAT/GLOBAL shader memory load-store.
 - `neo/machine.py` — the command processor driving the core:
   SET_SH_REG → DISPATCH_DIRECT runs a registered program end to end;
-  WRITE_DATA lands in observable guest memory.
+  WRITE_DATA lands in observable guest memory, and the core's
+  FLAT/GLOBAL traffic shares that same memory dict.
 - `neo/timing.py` — a timing annex: documented clocks, **modelled**
   (not measured) cycle costs, labelled as such everywhere they surface.
 
@@ -55,9 +58,14 @@ Run the suite: `python3 run_tests.py`.
   item, not an assumption: the encoding appears nowhere in the GCN3
   manual, so its Neo bit-identity stays UNVERIFIED and any decoder for
   it will be quarantined as a hypothesis until evidence lands.
-- Not built yet (roadmap in DESIGN.md): memory instructions
-  (FLAT/MUBUF), branches/divergence, VOP3P, the graphics pipeline,
-  per-wavefront thread identity, multi-workgroup dispatch.
+- Not built yet (roadmap in DESIGN.md): MUBUF/MTBUF buffer
+  instructions (the V# resource-descriptor bit layout is not in the
+  sourced record), FLAT/GLOBAL atomics and the scratch/LDS segments
+  (refused — no aperture or LDS is modelled), branches/divergence,
+  VOP3P, the graphics pipeline, per-wavefront thread identity,
+  multi-workgroup dispatch. FLAT/GLOBAL load-store IS built (see the
+  29 Dec shader-memory note above); its opcode numbers are
+  provisional in the same register as the starter tables.
 
 ## Credits and inspirations
 

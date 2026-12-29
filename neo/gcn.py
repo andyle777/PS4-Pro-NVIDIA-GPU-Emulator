@@ -10,9 +10,16 @@ The machinery -- operand decoding, inline constants, literal constants,
 EXEC-masked vector execution -- is the deliverable here; the tables are
 data the research pass confirms or corrects.
 
-Not in v0.1 (named, not silent): memory instructions (FLAT/MUBUF),
-branches and divergence control beyond EXEC initialisation, VOP3/VOP3P
-packed math, textures, export. See DESIGN.md roadmap.
+Memory instructions: FLAT/GLOBAL load-store is in (the FLAT_OPS table
+below -- one 64-bit format, the segment field selecting flat vs global
+addressing; the wavefront reads and writes a guest-memory dict shared
+with the machine). Still not in (named, not silent): MUBUF/MTBUF
+buffer instructions (their V# resource-descriptor bit layout is not in
+this tree's sourced record, so no decoder is built on a guess),
+FLAT/GLOBAL atomics, the scratch and LDS segments of the FLAT format
+(refused -- no scratch aperture or LDS is modelled), branches and
+divergence control beyond EXEC initialisation, VOP3/VOP3P packed math,
+textures, export. See DESIGN.md roadmap.
 """
 
 import struct
@@ -53,6 +60,100 @@ VOP2_OPS = {
     25: "v_add_i32",
     26: "v_sub_i32",
 }
+
+# FLAT / GLOBAL / SCRATCH: one 64-bit microcode format, three segment
+# behaviours selected by the SEG field (research report section 3.3,
+# sources S1/S2 -- the AMD Vega and GCN3 ISA manuals). The FIELD
+# LAYOUT is the documented part, quoted from that report:
+#   first dword:  ENCODING [31:26] = 110111, OP [24:18], SLC [17],
+#                 GLC [16], SEG [15:14] (0 flat, 1 scratch, 2 global),
+#                 LDS [13], OFFSET [12:0] -- 13-bit signed for
+#                 GLOBAL/SCRATCH, 12-bit unsigned for FLAT
+#   second dword: ADDR [39:32] (VGPR: address pair for FLAT, offset
+#                 for GLOBAL), DATA [47:40] (store source VGPRs),
+#                 SADDR [54:48] (SGPR-pair base for GLOBAL; 0x7F
+#                 disables it), VDST [63:56] (load destination VGPRs)
+# The OPCODE NUMBERS carry the same status as the starter tables
+# above: GCN-lineage values, fenced PROVISIONAL in DESIGN.md until the
+# research pass re-verifies them line by line. The semantics are the
+# report's: per-lane addresses, EXEC-masked lanes do not access memory,
+# and a bad address (negative, in this sparse model) returns zero on
+# reads and suppresses writes rather than faulting the wavefront.
+FLAT_OPS = {
+    8: "flat_load_ubyte", 9: "flat_load_sbyte",
+    10: "flat_load_ushort", 11: "flat_load_sshort",
+    12: "flat_load_dword", 13: "flat_load_dwordx2",
+    14: "flat_load_dwordx3", 15: "flat_load_dwordx4",
+    24: "flat_store_byte", 25: "flat_store_short",
+    26: "flat_store_dword", 27: "flat_store_dwordx2",
+    28: "flat_store_dwordx3", 29: "flat_store_dwordx4",
+}
+
+# Per-op memory shape: (kind, dword count, access size in bytes,
+# sign-extend on load). Dword ops move whole dwords (count > 1 for the
+# X2/X3/X4 forms); byte/short ops move one sub-dword access.
+FLAT_SHAPES = {
+    "flat_load_ubyte": ("load", 1, 1, False),
+    "flat_load_sbyte": ("load", 1, 1, True),
+    "flat_load_ushort": ("load", 1, 2, False),
+    "flat_load_sshort": ("load", 1, 2, True),
+    "flat_load_dword": ("load", 1, 4, False),
+    "flat_load_dwordx2": ("load", 2, 4, False),
+    "flat_load_dwordx3": ("load", 3, 4, False),
+    "flat_load_dwordx4": ("load", 4, 4, False),
+    "flat_store_byte": ("store", 1, 1, False),
+    "flat_store_short": ("store", 1, 2, False),
+    "flat_store_dword": ("store", 1, 4, False),
+    "flat_store_dwordx2": ("store", 2, 4, False),
+    "flat_store_dwordx3": ("store", 3, 4, False),
+    "flat_store_dwordx4": ("store", 4, 4, False),
+}
+
+FLAT_SEG_FLAT = 0
+FLAT_SEG_SCRATCH = 1
+FLAT_SEG_GLOBAL = 2
+FLAT_SADDR_OFF = 0x7F   # SADDR value that disables the scalar base
+
+
+def _sign_extend(value, bits):
+    if value & (1 << (bits - 1)):
+        value -= 1 << bits
+    return value
+
+
+def mem_load(memory, addr, size, signed=False):
+    """Read `size` bytes (1, 2 or 4) little-endian from the guest
+    memory dict (dword address -> dword value) at byte address
+    `addr`. Unwritten memory reads as zero; a negative address is the
+    model's bad address and also reads as zero (research report
+    section 3.3: FLAT bad addresses return zero on reads rather than
+    faulting). Sub-dword loads zero-extend, or sign-extend when
+    `signed` (the SBYTE/SSHORT forms)."""
+    if addr < 0:
+        return 0
+    value = 0
+    for i in range(size):
+        a = addr + i
+        value |= ((memory.get(a >> 2, 0) >> (8 * (a & 3))) & 0xFF) << (8 * i)
+    if signed and size < 4:
+        value = _sign_extend(value, 8 * size)
+    return value & MASK32
+
+
+def mem_store(memory, addr, value, size):
+    """Write the low `size` bytes of `value` little-endian into the
+    guest memory dict at byte address `addr`, preserving the other
+    bytes of any partially covered dword. A negative address is the
+    model's bad address: the write is suppressed (research report
+    section 3.3)."""
+    if addr < 0:
+        return
+    for i in range(size):
+        a = addr + i
+        idx, shift = a >> 2, 8 * (a & 3)
+        cur = memory.get(idx, 0)
+        memory[idx] = (cur & ~(0xFF << shift)) | \
+            (((value >> (8 * i)) & 0xFF) << shift)
 
 
 def f32(bits):
@@ -135,10 +236,19 @@ class Wavefront:
 
 
 class ShaderCore:
-    """Executes a program (list of dwords) on one wavefront."""
+    """Executes a program (list of dwords) on one wavefront.
 
-    def __init__(self, program, sgpr_init=None, sgpr_count=128, vgpr_count=256):
+    `memory` is the guest memory the FLAT/GLOBAL instructions access:
+    a dict of dword address -> dword value, the same shape (and, when
+    the machine dispatches, the same object) as the machine's
+    WriteData memory, so shader traffic and command-processor traffic
+    share one address space. A bare core gets a fresh dict, readable
+    and pre-loadable as `core.memory`."""
+
+    def __init__(self, program, sgpr_init=None, sgpr_count=128,
+                 vgpr_count=256, memory=None):
         self.program = program
+        self.memory = memory if memory is not None else {}
         self.wf = Wavefront(sgpr_init, sgpr_count=sgpr_count,
                             vgpr_count=vgpr_count)
 
@@ -273,7 +383,98 @@ class ShaderCore:
             wf.pc += 8 if literal is not None else 4
             return
 
+        # FLAT / GLOBAL: 110111 (64-bit; field layout at FLAT_OPS)
+        if (dw >> 26) == 0x37:
+            dw2 = self._fetch(idx + 1)
+            fields = _flat_fields(dw, dw2)
+            name = fields["name"]
+            kind, count, size, signed = FLAT_SHAPES[name]
+            for lane in range(LANES):
+                if not ((wf.exec_mask >> lane) & 1):
+                    continue
+                addr = self._flat_address(fields, lane)
+                if kind == "load":
+                    for i in range(count):
+                        wf.vgpr[lane][fields["vdst"] + i] = mem_load(
+                            self.memory, addr + 4 * i, size, signed)
+                else:
+                    for i in range(count):
+                        mem_store(self.memory, addr + 4 * i,
+                                  wf.vgpr[lane][fields["data"] + i], size)
+            # A vector-memory instruction charges as a vector
+            # instruction in the modelled timing (timing.py's two
+            # classes); per section 1.2 item 8 a distinct memory
+            # class waits for published evidence, like the rest.
+            wf.stats["vector"] += 1
+            wf.pc += 8
+            return
+
         raise ValueError(f"undecodable instruction 0x{dw:08X} at pc={wf.pc}")
+
+    def _flat_address(self, fields, lane):
+        """The byte address one lane accesses for a FLAT/GLOBAL op.
+
+        FLAT (SEG=0): the lane's 64-bit VGPR pair [ADDR+1:ADDR] plus
+        the 12-bit unsigned offset. GLOBAL (SEG=2): the SADDR SGPR
+        pair as base, plus the lane's VGPR as a signed 32-bit offset,
+        plus the 13-bit signed offset; with SADDR disabled (0x7F) the
+        lane's VGPR pair is the address, as in FLAT, but the offset
+        stays 13-bit signed (research report section 3.3)."""
+        wf = self.wf
+        addr_reg = fields["addr"]
+        if fields["seg"] == FLAT_SEG_GLOBAL and \
+                fields["saddr"] != FLAT_SADDR_OFF:
+            saddr = fields["saddr"]
+            base = wf.sgpr[saddr] | (wf.sgpr[saddr + 1] << 32)
+            return base + _sign_extend(wf.vgpr[lane][addr_reg], 32) \
+                + fields["offset"]
+        pair = wf.vgpr[lane][addr_reg] | (wf.vgpr[lane][addr_reg + 1] << 32)
+        return pair + fields["offset"]
+
+
+def _flat_fields(dw, dw2):
+    """Decode and validate the two dwords of a FLAT/GLOBAL
+    instruction. Shared by the executor and the disassembler, so both
+    refuse exactly the same encodings: unknown opcodes, the LDS form
+    (no LDS is modelled) and the scratch segment (no scratch aperture
+    is modelled) all raise ValueError. The returned offset is already
+    interpreted for the segment: zero-extended 12-bit for FLAT,
+    sign-extended 13-bit for GLOBAL. GLC/SLC are cache-control bits;
+    a synchronous interpreter has no caches to control, so they are
+    decoded and carried but change nothing (the s_waitcnt doctrine,
+    research report section 3.4)."""
+    op = (dw >> 18) & 0x7F
+    name = FLAT_OPS.get(op)
+    if name is None:
+        raise ValueError(f"unsupported FLAT op {op}")
+    seg = (dw >> 14) & 0x3
+    if seg == FLAT_SEG_SCRATCH:
+        raise ValueError("FLAT scratch segment not modelled: this "
+                         "machine has no scratch aperture")
+    if seg == 3:
+        raise ValueError("FLAT segment 3 is reserved")
+    if (dw >> 13) & 1:
+        raise ValueError("FLAT with LDS=1 not modelled: this machine "
+                         "has no LDS")
+    offset_field = dw & 0x1FFF
+    if seg == FLAT_SEG_GLOBAL:
+        offset = _sign_extend(offset_field, 13)
+    elif offset_field & 0x1000:
+        # The FLAT offset is 12-bit unsigned (report section 3.3);
+        # bit 12 set is outside the field the segment defines, and
+        # refusing keeps decode -> assemble byte-equal over exactly
+        # the accepted set.
+        raise ValueError("FLAT offset 0x%03X exceeds the segment's "
+                         "12-bit unsigned offset field" % offset_field)
+    else:
+        offset = offset_field
+    return {
+        "name": name, "op": op, "seg": seg,
+        "glc": (dw >> 16) & 1, "slc": (dw >> 17) & 1,
+        "offset": offset,
+        "addr": dw2 & 0xFF, "data": (dw2 >> 8) & 0xFF,
+        "saddr": (dw2 >> 16) & 0x7F, "vdst": (dw2 >> 24) & 0xFF,
+    }
 
 
 # -- assemblers for tests and tooling (same tables the decoder reads) ----
@@ -303,6 +504,24 @@ def vop2(op_name, vdst, src0, vsrc1):
     return (vdst << 23) | (vsrc1 << 15) | (op << 9) | src0
 
 
+def flat(op_name, addr, data=0, vdst=0, saddr=FLAT_SADDR_OFF, offset=0,
+         seg=FLAT_SEG_FLAT, glc=0, slc=0, lds=0):
+    """Encode a FLAT/GLOBAL instruction. A 64-bit format, so this
+    returns the two dwords as a list -- splice it into a program with
+    *flat(...). `addr`, `data` and `vdst` are the first VGPRs of
+    their fields; `offset` is the segment offset (unsigned 12-bit for
+    FLAT, signed 13-bit for GLOBAL -- a negative value wraps into the
+    field); `saddr` is the GLOBAL scalar base pair, FLAT_SADDR_OFF
+    (0x7F) for none."""
+    op = {v: k for k, v in FLAT_OPS.items()}[op_name]
+    dw = (0x37 << 26) | (op << 18) | ((slc & 1) << 17) \
+        | ((glc & 1) << 16) | ((seg & 0x3) << 14) | ((lds & 1) << 13) \
+        | (offset & 0x1FFF)
+    dw2 = (addr & 0xFF) | ((data & 0xFF) << 8) \
+        | ((saddr & 0x7F) << 16) | ((vdst & 0xFF) << 24)
+    return [dw, dw2]
+
+
 def vgpr_operand(reg):
     return reg
 
@@ -318,10 +537,10 @@ def sgpr_operand(reg):
 # byte-equal -- is the decoder's acceptance test and the artefact every
 # later opcode family debugs through, so it lands ahead of any new
 # opcode families. It covers exactly the formats and opcode tables the
-# executor implements (SOPP/SOP1/SOP2/VOP1/VOP2); anything else raises,
-# exactly as the executor raises. VOP3P is NOT here: it stays
-# quarantined (DESIGN.md / research report section 4.1) and no decoder
-# for it is built.
+# executor implements (SOPP/SOP1/SOP2/VOP1/VOP2 and, since the shader
+# memory landing, FLAT/GLOBAL); anything else raises, exactly as the
+# executor raises. VOP3P is NOT here: it stays quarantined (DESIGN.md
+# / research report section 4.1) and no decoder for it is built.
 #
 # Canonical text forms (the assembler parses exactly these):
 #   s_nop / s_endpgm [0xXXXX]        s_waitcnt 0xXXXX
@@ -329,6 +548,18 @@ def sgpr_operand(reg):
 #   s_add_u32 s6, <scalar>, s5
 #   v_mov_b32 v3, <vector>
 #   v_add_i32 v3, <vector>, v2
+#   flat_load_dword v5, v[2:3] [, off:N] [glc] [slc]
+#   flat_load_dwordx2 v[5:6], v[2:3] [, off:N] [glc] [slc]
+#   flat_store_dword v[2:3], v5 [, off:N] [glc] [slc]
+#   global_load_dword v5, v2, s[4:5] [, off:N] [glc] [slc]
+#   global_load_dword v5, v[2:3] [, off:N] [glc] [slc]   (SADDR off)
+#   global_store_dword v2, v5, s[4:5] [, off:N] [glc] [slc]
+# A FLAT/GLOBAL line names the segment in the mnemonic (the one
+# format's SEG field); the address operand is the VGPR pair v[a:a+1],
+# except GLOBAL with a scalar base, where it is the single offset
+# VGPR v[a] and the base pair prints as s[s:s+1]. off: is the segment
+# offset (unsigned for flat_, signed for global_), printed only when
+# non-zero.
 # A <scalar> is sN, an inline constant (0, 1, -1, 0.5, -0.5, 2.0,
 # -2.0, 4.0, -4.0, or a small negative -16..-2), vcc_lo/vcc_hi/
 # exec_lo/exec_hi, or lit(0xXXXXXXXX) for a literal-constant operand
@@ -481,7 +712,57 @@ def decode_instruction(program, idx):
                 "size": 2 if literal is not None else 1,
                 "vdst": vdst, "src0": src0, "vsrc1": vsrc1,
                 "literal": literal}
+    if (dw >> 26) == 0x37:  # FLAT / GLOBAL (64-bit)
+        if idx + 1 >= len(program):
+            raise ValueError(f"FLAT second dword past end of program "
+                             f"at dword {idx}")
+        fields = _flat_fields(dw, program[idx + 1])
+        name = fields["name"]
+        if fields["seg"] == FLAT_SEG_GLOBAL:
+            name = "global_" + name[len("flat_"):]
+        kind, count, _size, _signed = FLAT_SHAPES[fields["name"]]
+        paired = not (fields["seg"] == FLAT_SEG_GLOBAL
+                      and fields["saddr"] != FLAT_SADDR_OFF)
+        addr_text = (f"v[{fields['addr']}:{fields['addr'] + 1}]"
+                     if paired else f"v{fields['addr']}")
+        if kind == "load":
+            operands = [_vgpr_span(fields["vdst"], count), addr_text]
+        else:
+            operands = [addr_text, _vgpr_span(fields["data"], count)]
+        if fields["seg"] == FLAT_SEG_GLOBAL \
+                and fields["saddr"] != FLAT_SADDR_OFF:
+            operands.append(f"s[{fields['saddr']}:{fields['saddr'] + 1}]")
+        if fields["offset"]:
+            operands.append(f"off:{fields['offset']}")
+        text = name + " " + ", ".join(operands)
+        if fields["glc"]:
+            text += " glc"
+        if fields["slc"]:
+            text += " slc"
+        result = {"format": "FLAT", "text": text, "size": 2, **fields}
+        result["name"] = name  # the segment-qualified mnemonic
+        return result
     raise ValueError(f"undecodable instruction 0x{dw:08X} at dword {idx}")
+
+
+def _vgpr_span(reg, count):
+    if count == 1:
+        return f"v{reg}"
+    return f"v[{reg}:{reg + count - 1}]"
+
+
+def _parse_vgpr_span(tok):
+    """The first register of a vN or v[N:M] operand."""
+    tok = tok.strip()
+    if tok.startswith("v[") and tok.endswith("]"):
+        return int(tok[2:-1].split(":")[0])
+    if tok.startswith("v") and tok[1:].isdigit():
+        return int(tok[1:])
+    raise ValueError(f"unparsable vector operand {tok!r}")
+
+
+_FLAT_TEXT_NAMES = set(FLAT_OPS.values()) | \
+    {"global_" + n[len("flat_"):] for n in FLAT_OPS.values()}
 
 
 def disassemble(program):
@@ -536,6 +817,33 @@ def assemble(lines):
             out.append(vop2(name, vdst, code, vsrc1))
             if literal is not None:
                 out.append(literal)
+        elif name in _FLAT_TEXT_NAMES:
+            seg = FLAT_SEG_GLOBAL if name.startswith("global_") \
+                else FLAT_SEG_FLAT
+            base = "flat_" + name.split("_", 1)[1] if seg else name
+            kind = FLAT_SHAPES[base][0]
+            regs = [t for t in operands if t.startswith("v")]
+            saddr, offset, glc, slc = FLAT_SADDR_OFF, 0, 0, 0
+            for tok in operands:
+                if tok.startswith("s["):
+                    saddr = int(tok[2:-1].split(":")[0])
+                elif tok.startswith("off:"):
+                    offset = int(tok[4:])
+                elif tok == "glc":
+                    glc = 1
+                elif tok == "slc":
+                    slc = 1
+            if kind == "load":
+                vdst = _parse_vgpr_span(regs[0])
+                addr = _parse_vgpr_span(regs[1])
+                data = 0
+            else:
+                addr = _parse_vgpr_span(regs[0])
+                data = _parse_vgpr_span(regs[1])
+                vdst = 0
+            out.extend(flat(base, addr, data=data, vdst=vdst,
+                            saddr=saddr, offset=offset, seg=seg,
+                            glc=glc, slc=slc))
         else:
             raise ValueError(f"unknown mnemonic {name!r}")
     return out

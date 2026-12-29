@@ -13,7 +13,8 @@ the gaps the record leaves — gaps are marked, never papered over.
                      │  WRITE_DATA -> guest memory
                      ▼  DISPATCH_DIRECT
                    shader core (neo/gcn.py): 64-lane wavefront,
-                   SGPR/VGPR, EXEC mask, SOPP/SOP1/SOP2 + VOP1/VOP2
+                   SGPR/VGPR, EXEC mask, SOPP/SOP1/SOP2 + VOP1/VOP2,
+                   FLAT/GLOBAL memory load-store into guest memory
                      │
                      ▼
                    timing annex (neo/timing.py): cycle account from
@@ -42,10 +43,14 @@ dressed as measurements.
   a self-consistent test suite is not verification.
 - GCN opcode numbers (SOP1 s_mov_b32=3, SOP2 s_add_u32=0/s_sub_u32=1,
   SOPP s_nop=0/s_endpgm=1, VOP1 v_mov_b32=1, VOP2 v_add_f32=3,
-  v_sub_f32=4, v_mul_f32=7, v_add_i32=25, v_sub_i32=26): GCN3-lineage
+  v_sub_f32=4, v_mul_f32=7, v_add_i32=25, v_sub_i32=26; FLAT
+  flat_load_ubyte=8 … flat_load_dwordx4=15, flat_store_byte=24 …
+  flat_store_dwordx4=29): GCN3-lineage
   values from memory of the ISA manuals, **to be re-verified line by
   line** against the GCN4 ISA manual in the research pass. The format
-  layouts (field positions) are the stable, documented part.
+  layouts (field positions) are the stable, documented part — for
+  FLAT, the layout is quoted from the research report (§3.3, sources
+  S1/S2) in `neo/gcn.py`.
 - Timing cycle costs: MODELLED (scalar 1, vector 4), stated as such in
   code, docs and output field names (`cycles_modelled`).
 
@@ -57,7 +62,13 @@ dressed as measurements.
    the report cited.
 2. **v0.3 — memory.** FLAT/global load-store (the wavefront gains a
    memory path; WRITE_DATA's flat dict becomes a real address space),
-   buffer resources via user-data SGPRs.
+   buffer resources via user-data SGPRs. **FLAT/global load-store
+   LANDED 29 Dec 2026** (suite 79/79): the flat dict is the shared
+   address space for WriteData and shader traffic alike. Still open
+   in this item: buffer resources (MUBUF) — the V# descriptor bit
+   layout (base/stride/num_records field positions) is not in the
+   sourced record, so no decoder is built until it is; FLAT atomics;
+   the scratch and LDS segments (refused, no aperture modelled).
 3. **v0.4 — control flow.** Branches (s_branch, s_cbranch_*), EXEC
    save/restore, divergence; per-wavefront thread identity (thread IDs
    in VGPRs at dispatch), multi-wavefront workgroups.

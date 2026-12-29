@@ -216,8 +216,13 @@ class Machine:
             user_sgpr, lds_size = 16, None
         user_data = [self._sh(pm4.SH_COMPUTE_USER_DATA_0 + i)
                      for i in range(user_sgpr)]
+        # The core shares this machine's guest memory dict, so a
+        # kernel's FLAT/GLOBAL traffic lands in the same address
+        # space WriteData writes (one memory, two writers -- the
+        # Stage-4 acceptance shape, research report section 6).
         core = ShaderCore(self.programs[pgm], sgpr_init=user_data,
-                          sgpr_count=sgpr_count, vgpr_count=vgpr_count)
+                          sgpr_count=sgpr_count, vgpr_count=vgpr_count,
+                          memory=self.memory)
         wf = core.run()
         self.last_core = core
         # Surface the wavefront's synchronisation simplifications in
