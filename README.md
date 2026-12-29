@@ -13,6 +13,8 @@ as modelled or provisional, in the open.
 
 **29 Dec 2026 (v0.3 items 12–13):** the suite was run for the first time under the lifted execution-risk gate — baseline 26/26, re-established by execution. Item 12 landed: a synchronisation simplification log (WaitRegMem satisfied immediately, AcquireMem/ReleaseMem no-ops, `s_waitcnt` a logged no-op — SOPP opcode 12, verified against the ISA manuals/LLVM) plus the PR #35 parser audit on the PM4 walker (header counts validated against the remaining stream before slicing; fixed-shape packet bodies validated before indexing). Item 13 landed: the timing-annex switch (`Machine(timing_annex=…)` / `NEO_TIMING_ANNEX`, default off) with per-class costs at the existing modelled values and a tested off-state equivalence, plus FP32 last-bit chain vectors. Suite: 42/42.
 
+**29 Dec 2026 (v0.3 item 11):** the GCN disassembler landed ahead of any new opcode families — `decode_instruction` / `disassemble` / `assemble` in `neo/gcn.py` cover exactly the executor's formats and tables (SOPP/SOP1/SOP2/VOP1/VOP2, inline and literal constants), and the round-trip test (decode → print → re-encode → byte-equal, over a corpus using every supported instruction and operand form) is the decoder's acceptance test. VOP3P stays quarantined: no decoder for it exists here, disassembler or otherwise. Suite: 48/48.
+
 What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored

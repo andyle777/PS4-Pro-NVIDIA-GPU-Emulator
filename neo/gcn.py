@@ -302,3 +302,233 @@ def vgpr_operand(reg):
 
 def sgpr_operand(reg):
     return 256 + reg
+
+
+# -- disassembler + assembler (UPGRADE-INTEL.md section 1.4 item 12;
+#    v0.3 item 11) ------------------------------------------------------
+#
+# A disassembler that round-trips -- decode -> print -> re-encode ->
+# byte-equal -- is the decoder's acceptance test and the artefact every
+# later opcode family debugs through, so it lands ahead of any new
+# opcode families. It covers exactly the formats and opcode tables the
+# executor implements (SOPP/SOP1/SOP2/VOP1/VOP2); anything else raises,
+# exactly as the executor raises. VOP3P is NOT here: it stays
+# quarantined (DESIGN.md / research report section 4.1) and no decoder
+# for it is built.
+#
+# Canonical text forms (the assembler parses exactly these):
+#   s_nop / s_endpgm [0xXXXX]        s_waitcnt 0xXXXX
+#   s_mov_b32 s5, <scalar>
+#   s_add_u32 s6, <scalar>, s5
+#   v_mov_b32 v3, <vector>
+#   v_add_i32 v3, <vector>, v2
+# A <scalar> is sN, an inline constant (0, 1, -1, 0.5, -0.5, 2.0,
+# -2.0, 4.0, -4.0, or a small negative -16..-2), vcc_lo/vcc_hi/
+# exec_lo/exec_hi, or lit(0xXXXXXXXX) for a literal-constant operand
+# (the literal dword follows the instruction). A <vector> is vN or a
+# <scalar> (the 9-bit space: 256 + the scalar code).
+
+_SCALAR_SPECIALS = {
+    SRC_VCC_LO: "vcc_lo", SRC_VCC_HI: "vcc_hi",
+    SRC_EXEC_LO: "exec_lo", SRC_EXEC_HI: "exec_hi",
+    SRC_ZERO: "0", SRC_ONE: "1", SRC_NEG_ONE: "-1",
+    SRC_HALF: "0.5", SRC_NEG_HALF: "-0.5",
+    SRC_TWO: "2.0", SRC_NEG_TWO: "-2.0",
+    SRC_FOUR: "4.0", SRC_NEG_FOUR: "-4.0",
+}
+_SCALAR_TEXT = {v: k for k, v in _SCALAR_SPECIALS.items()}
+
+
+def _scalar_operand_text(code, literal=None):
+    if code <= 103:
+        return f"s{code}"
+    if code == SRC_LITERAL:
+        if literal is None:
+            raise ValueError("literal-constant operand with no literal dword")
+        return f"lit(0x{literal & MASK32:08X})"
+    if code in _SCALAR_SPECIALS:
+        return _SCALAR_SPECIALS[code]
+    if 240 <= code <= 254:
+        return str(code - 256)
+    raise ValueError(f"unsupported scalar operand code {code}")
+
+
+def _vector_operand_text(code, literal=None):
+    if code <= 255:
+        return f"v{code}"
+    return _scalar_operand_text(code - 256, literal)
+
+
+def _parse_scalar_operand(tok):
+    """-> (code, literal-or-None). Parses exactly the canonical forms."""
+    tok = tok.strip()
+    if tok.startswith("lit(") and tok.endswith(")"):
+        return SRC_LITERAL, int(tok[4:-1], 0) & MASK32
+    if tok in _SCALAR_TEXT:
+        return _SCALAR_TEXT[tok], None
+    if tok.startswith("s") and tok[1:].isdigit():
+        code = int(tok[1:])
+        if code > 103:
+            raise ValueError(f"scalar operand {tok} out of range")
+        return code, None
+    try:
+        v = int(tok, 0)
+    except ValueError:
+        raise ValueError(f"unparsable scalar operand {tok!r}") from None
+    if -16 <= v <= -2:
+        return 256 + v, None
+    raise ValueError(f"unparsable scalar operand {tok!r}")
+
+
+def _parse_vector_operand(tok):
+    tok = tok.strip()
+    if tok.startswith("v") and tok[1:].isdigit():
+        return int(tok[1:]), None
+    code, literal = _parse_scalar_operand(tok)
+    return 256 + code, literal
+
+
+def decode_instruction(program, idx):
+    """Decode the instruction at dword index `idx` of `program`.
+
+    Returns a dict: name, format, text (the canonical disassembly),
+    size (dwords consumed, 2 when a literal constant follows), and the
+    decoded fields. Raises ValueError for anything the executor would
+    refuse -- the disassembler and the executor share the tables and
+    the refusal set."""
+    if idx >= len(program):
+        raise ValueError(f"decode past end of program at dword {idx}")
+    dw = program[idx]
+
+    def literal_at(code, is_vector):
+        lit_code = 256 + SRC_LITERAL if is_vector else SRC_LITERAL
+        if code != lit_code:
+            return None
+        if idx + 1 >= len(program):
+            raise ValueError(f"literal dword past end of program at dword {idx}")
+        return program[idx + 1]
+
+    if (dw >> 23) == 0x17F:  # SOPP
+        op = (dw >> 16) & 0x7F
+        name = SOPP_OPS.get(op)
+        if name is None:
+            raise ValueError(f"unsupported SOPP op {op} at dword {idx}")
+        simm = dw & 0xFFFF
+        if name == "s_waitcnt" or simm:
+            text = f"{name} 0x{simm:04X}"
+        else:
+            text = name
+        return {"name": name, "format": "SOPP", "text": text, "size": 1,
+                "simm16": simm}
+    if (dw >> 23) == 0x17D:  # SOP1
+        sdst = (dw >> 16) & 0x7F
+        op = (dw >> 8) & 0xFF
+        ssrc0 = dw & 0xFF
+        name = SOP1_OPS.get(op)
+        if name is None:
+            raise ValueError(f"unsupported SOP1 op {op} at dword {idx}")
+        literal = literal_at(ssrc0, False)
+        text = f"{name} s{sdst}, {_scalar_operand_text(ssrc0, literal)}"
+        return {"name": name, "format": "SOP1", "text": text,
+                "size": 2 if literal is not None else 1,
+                "sdst": sdst, "ssrc0": ssrc0, "literal": literal}
+    if (dw >> 30) == 0b10:  # SOP2
+        sdst = (dw >> 23) & 0x7F
+        ssrc1 = (dw >> 16) & 0x7F
+        ssrc0 = (dw >> 8) & 0xFF
+        op = dw & 0xFF
+        name = SOP2_OPS.get(op)
+        if name is None:
+            raise ValueError(f"unsupported SOP2 op {op} at dword {idx}")
+        literal = literal_at(ssrc0, False)
+        text = (f"{name} s{sdst}, {_scalar_operand_text(ssrc0, literal)}, "
+                f"s{ssrc1}")
+        return {"name": name, "format": "SOP2", "text": text,
+                "size": 2 if literal is not None else 1,
+                "sdst": sdst, "ssrc0": ssrc0, "ssrc1": ssrc1,
+                "literal": literal}
+    if (dw >> 25) == 0x3F:  # VOP1
+        vdst = (dw >> 17) & 0xFF
+        op = (dw >> 9) & 0xFF
+        src0 = dw & 0x1FF
+        name = VOP1_OPS.get(op)
+        if name is None:
+            raise ValueError(f"unsupported VOP1 op {op} at dword {idx}")
+        literal = literal_at(src0, True)
+        text = f"{name} v{vdst}, {_vector_operand_text(src0, literal)}"
+        return {"name": name, "format": "VOP1", "text": text,
+                "size": 2 if literal is not None else 1,
+                "vdst": vdst, "src0": src0, "literal": literal}
+    if (dw >> 31) == 0:  # VOP2
+        vdst = (dw >> 23) & 0xFF
+        vsrc1 = (dw >> 15) & 0xFF
+        op = (dw >> 9) & 0x3F
+        src0 = dw & 0x1FF
+        name = VOP2_OPS.get(op)
+        if name is None:
+            raise ValueError(f"unsupported VOP2 op {op} at dword {idx}")
+        literal = literal_at(src0, True)
+        text = (f"{name} v{vdst}, {_vector_operand_text(src0, literal)}, "
+                f"v{vsrc1}")
+        return {"name": name, "format": "VOP2", "text": text,
+                "size": 2 if literal is not None else 1,
+                "vdst": vdst, "src0": src0, "vsrc1": vsrc1,
+                "literal": literal}
+    raise ValueError(f"undecodable instruction 0x{dw:08X} at dword {idx}")
+
+
+def disassemble(program):
+    """Disassemble a whole program (list of dwords) to canonical text
+    lines, one per instruction."""
+    lines = []
+    idx = 0
+    while idx < len(program):
+        decoded = decode_instruction(program, idx)
+        lines.append(decoded["text"])
+        idx += decoded["size"]
+    return lines
+
+
+def assemble(lines):
+    """Re-encode canonical disassembly lines back to dwords. The
+    inverse of disassemble(): assemble(disassemble(p)) == p for every
+    program the decoder accepts (the round-trip test pins this)."""
+    out = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.replace(",", " ").split()
+        name, operands = parts[0], parts[1:]
+        if name in SOPP_OPS.values():
+            simm = int(operands[0], 0) if operands else 0
+            out.append(sopp(name, simm))
+        elif name in SOP1_OPS.values():
+            sdst = _parse_scalar_operand(operands[0])[0]
+            code, literal = _parse_scalar_operand(operands[1])
+            out.append(sop1(name, sdst, code))
+            if literal is not None:
+                out.append(literal)
+        elif name in SOP2_OPS.values():
+            sdst = _parse_scalar_operand(operands[0])[0]
+            code, literal = _parse_scalar_operand(operands[1])
+            ssrc1 = _parse_scalar_operand(operands[2])[0]
+            out.append(sop2(name, sdst, code, ssrc1))
+            if literal is not None:
+                out.append(literal)
+        elif name in VOP1_OPS.values():
+            vdst = _parse_vector_operand(operands[0])[0]
+            code, literal = _parse_vector_operand(operands[1])
+            out.append(vop1(name, vdst, code))
+            if literal is not None:
+                out.append(literal)
+        elif name in VOP2_OPS.values():
+            vdst = _parse_vector_operand(operands[0])[0]
+            code, literal = _parse_vector_operand(operands[1])
+            vsrc1 = _parse_vector_operand(operands[2])[0]
+            out.append(vop2(name, vdst, code, vsrc1))
+            if literal is not None:
+                out.append(literal)
+        else:
+            raise ValueError(f"unknown mnemonic {name!r}")
+    return out
