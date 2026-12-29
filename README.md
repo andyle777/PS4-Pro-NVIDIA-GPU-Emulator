@@ -21,6 +21,8 @@ as modelled or provisional, in the open.
 
 **29 Dec 2026 (shader memory — FLAT/GLOBAL):** the core has a memory path. The FLAT format — one 64-bit encoding, the SEG field selecting flat vs global addressing, field layout from the research report's ISA record (§3.3) — executes per-lane loads and stores against the machine's guest memory: FLAT UBYTE/SBYTE/USHORT/SSHORT/DWORD×1–4 with 64-bit VGPR-pair addresses and a 12-bit unsigned offset; GLOBAL with an SGPR-pair base plus a per-lane signed VGPR offset and 13-bit signed offset (or the pair form with SADDR off). EXEC-masked lanes do not access memory; unwritten and bad addresses read as zero and suppress writes. The machine hands its WriteData dict to the core at dispatch, so shader traffic and command-processor traffic share one address space, and the item-10 acceptance now runs at full width: a staged `Shdr` memory kernel's guest memory matches the bare run exactly, as does a PM4-dispatched one. The disassembler/assembler cover the format under the same round-trip rule. Not built, named rather than silent: MUBUF/MTBUF buffer instructions (the V# descriptor bit layout is not in this tree's sourced record, so no decoder is built on a guess), the FLAT atomic set, and the scratch and LDS segments, which refuse rather than approximate an aperture this machine does not model. The FLAT opcode numbers join the provisional register in DESIGN.md; the field layout is the documented part. Suite: 79/79.
 
+**30 Dec 2026 (maintenance):** full health pass at Andy's order — the whole tree re-fetched from the remote head (`510521fe`) and re-verified: suite re-run by execution, 79/79; every Python file compiles and the package imports clean; IrohRedux scan over all 23 Python files returned no genuine findings (the package modules it cannot execute standalone, and its dunder-mangling artefact on `neo/pm4.py`, are scanner limits, hand-verified against the passing suite). One defect found and fixed in this pass: the "What runs today" list below omitted `neo/shdr.py`, landed in v0.3 item 10 — the bullet is added. No code changed.
+
 What runs today:
 
 - `neo/profile.py` — the Neo device profile: 36 CUs in two mirrored
@@ -40,6 +42,13 @@ What runs today:
   SET_SH_REG → DISPATCH_DIRECT runs a registered program end to end;
   WRITE_DATA lands in observable guest memory, and the core's
   FLAT/GLOBAL traffic shares that same memory dict.
+- `neo/shdr.py` — the `Shdr` container loader (v0.3 item 10 above):
+  parses the shader container the way the hardware receives it —
+  header, common data, compute stage register block, input-usage
+  slots — with every length field validated against the buffer
+  before it drives an offset or a slice, then stages the register
+  block into the machine's flat image and registers the code for
+  dispatch.
 - `neo/timing.py` — a timing annex: documented clocks, **modelled**
   (not measured) cycle costs, labelled as such everywhere they surface.
 
