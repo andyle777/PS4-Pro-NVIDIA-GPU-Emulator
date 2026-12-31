@@ -2,13 +2,19 @@
 over a 64-lane wavefront, with EXEC masking and scalar/vector separation.
 
 Encodings follow the AMD GCN3/GCN4 instruction-set manuals' format
-layouts (SOPP / SOP1 / SOP2 / VOP1 / VOP2 field positions are stable
-across those manuals). The OPCODE NUMBERS in the tables below are the
-v0.1 starter set and are fenced PROVISIONAL in DESIGN.md: each is being
-re-verified against the ISA manual in the research pass before v0.2.
-The machinery -- operand decoding, inline constants, literal constants,
-EXEC-masked vector execution -- is the deliverable here; the tables are
-data the research pass confirms or corrects.
+layouts. The OPCODE NUMBERS and the SOP2/VOP2 field layouts were
+re-verified line by line against the gfx8 (GCN 1.2 / Volcanic Islands,
+Neo's generation) record in the Stage A pass, 31 Dec 2026 -- see the
+Resolved register in DESIGN.md for the per-entry sources. That pass
+FIXED real errors the v0.1 "from memory" tables carried: SOP1
+s_mov_b32 (3 -> 0), VOP2 v_add_f32 / v_sub_f32 / v_mul_f32
+(3/4/7 -> 1/2/5), the FLAT load/store numbers (the gfx8 renumbering),
+and the SOP2 and VOP2 field layouts themselves, which had been
+assembled and decoded in a shifted, self-consistent layout -- the
+same failure shape as the PM4 header correction in v0.2.1. The
+machinery -- operand decoding, inline constants, literal constants,
+EXEC-masked vector execution -- is unchanged in shape; the tables
+and two layouts are the corrected data.
 
 Memory instructions: FLAT/GLOBAL load-store is in (the FLAT_OPS table
 below -- one 64-bit format, the segment field selecting flat vs global
@@ -24,7 +30,12 @@ textures, export. See DESIGN.md roadmap.
 
 import struct
 
-LANES = 64
+from .profile import NEO as _PROFILE
+
+# The profile is the single source of truth for the wavefront size
+# (UPGRADE-INTEL.md section 1.3 item 9): LANES is derived from it,
+# never an independent literal that can drift.
+LANES = _PROFILE["wavefront_lanes"]
 MASK32 = 0xFFFFFFFF
 
 # Inline / special scalar operand codes (8-bit SSRC space).
@@ -43,20 +54,34 @@ SRC_EXEC_LO = 126
 SRC_EXEC_HI = 127
 SRC_LITERAL = 255     # 32-bit literal in the following dword
 
-# Opcode tables (PROVISIONAL -- see module docstring).
+# Opcode tables. RESOLVED 31 Dec 2026 (Stage A / V2): every entry
+# below was verified line by line against the gfx8 (GCN 1.2) record --
+# the CLRX GCN ISA opcode tables (GCN 1.2 columns), cross-checked
+# against LLVM's AMDGPU tables and Mesa's aco_opcodes.py gfx8 column.
+# Per-entry sources and verdicts are in DESIGN.md's Resolved register.
+# gfx8 renumbered SOP1, VOP2 and FLAT relative to GCN 1.0/1.1; the
+# v0.1 tables carried the older numbers, and the fixes are recorded
+# in DESIGN.md, not edited away.
 SOPP_OPS = {0: "s_nop", 1: "s_endpgm", 12: "s_waitcnt"}
 # s_waitcnt = 12 (0x0C) is not from memory: AMD's GCN ISA manuals list
 # it there, LLVM's SOPInstructions.td defines S_WAITCNT as SOPP 0x0C,
 # and the CLRX GCN opcode tables agree across GCN 1.0-1.4. It is a
 # synchronisation instruction, executed here as a logged no-op (see
 # Wavefront.simplifications and UPGRADE-INTEL.md item 17).
-SOP1_OPS = {3: "s_mov_b32"}
+SOP1_OPS = {0: "s_mov_b32"}  # gfx8: 0 (was 3, the GCN 1.0/1.1 value; gfx8 op 3 is s_cmov_b64)
 SOP2_OPS = {0: "s_add_u32", 1: "s_sub_u32"}
 VOP1_OPS = {1: "v_mov_b32"}
 VOP2_OPS = {
-    3: "v_add_f32",
-    4: "v_sub_f32",
-    7: "v_mul_f32",
+    # gfx8 (GCN 1.2) numbers. v_add_f32 / v_sub_f32 / v_mul_f32 were
+    # 3 / 4 / 7 in the v0.1 table -- the GCN 1.0/1.1 values; gfx8
+    # renumbered them to 1 / 2 / 5. Opcode 25 / 26 are the gfx8
+    # v_add_u32 / v_sub_u32 (the GCN 1.0/1.1 names were v_add_i32 /
+    # v_sub_i32, kept here as this tree's mnemonics; the numbers are
+    # the gfx8 ones, and the VCC carry-out the gfx8 forms write is
+    # not modelled, as SCC is not modelled for the SOP2 adds).
+    1: "v_add_f32",
+    2: "v_sub_f32",
+    5: "v_mul_f32",
     25: "v_add_i32",
     26: "v_sub_i32",
 }
@@ -73,20 +98,24 @@ VOP2_OPS = {
 #                 for GLOBAL), DATA [47:40] (store source VGPRs),
 #                 SADDR [54:48] (SGPR-pair base for GLOBAL; 0x7F
 #                 disables it), VDST [63:56] (load destination VGPRs)
-# The OPCODE NUMBERS carry the same status as the starter tables
-# above: GCN-lineage values, fenced PROVISIONAL in DESIGN.md until the
-# research pass re-verifies them line by line. The semantics are the
+# The OPCODE NUMBERS were RESOLVED 31 Dec 2026 (Stage A / V2)
+# against the gfx8 record (CLRX FLAT table, GCN 1.2 column; Mesa
+# aco_opcodes.py gfx8 overrides agree): gfx8 renumbered the loads
+# from 8-15 (GCN 1.1) to 16-23 and the dword stores sit at 28-31 --
+# the v0.1 table carried the GCN 1.1 load numbers and a compressed
+# store sequence, all fixed here and recorded in DESIGN.md. The
+# semantics are the
 # report's: per-lane addresses, EXEC-masked lanes do not access memory,
 # and a bad address (negative, in this sparse model) returns zero on
 # reads and suppresses writes rather than faulting the wavefront.
 FLAT_OPS = {
-    8: "flat_load_ubyte", 9: "flat_load_sbyte",
-    10: "flat_load_ushort", 11: "flat_load_sshort",
-    12: "flat_load_dword", 13: "flat_load_dwordx2",
-    14: "flat_load_dwordx3", 15: "flat_load_dwordx4",
-    24: "flat_store_byte", 25: "flat_store_short",
-    26: "flat_store_dword", 27: "flat_store_dwordx2",
-    28: "flat_store_dwordx3", 29: "flat_store_dwordx4",
+    16: "flat_load_ubyte", 17: "flat_load_sbyte",
+    18: "flat_load_ushort", 19: "flat_load_sshort",
+    20: "flat_load_dword", 21: "flat_load_dwordx2",
+    22: "flat_load_dwordx3", 23: "flat_load_dwordx4",
+    24: "flat_store_byte", 26: "flat_store_short",
+    28: "flat_store_dword", 29: "flat_store_dwordx2",
+    30: "flat_store_dwordx3", 31: "flat_store_dwordx4",
 }
 
 # Per-op memory shape: (kind, dword count, access size in bytes,
@@ -314,12 +343,16 @@ class ShaderCore:
             wf.pc += 8 if literal is not None else 4
             return
 
-        # SOP2: 10
+        # SOP2: 10 -- field layout per the gfx8 manual (Stage A / V2,
+        # 31 Dec 2026): OP [29:23], SDST [22:16], SSRC1 [15:8],
+        # SSRC0 [7:0]. The v0.1 layout was shifted and self-consistent
+        # (assembler and decoder agreed); corrected, not edited away --
+        # see DESIGN.md's Resolved register.
         if (dw >> 30) == 0b10:
-            sdst = (dw >> 23) & 0x7F
-            ssrc1 = (dw >> 16) & 0x7F
-            ssrc0 = (dw >> 8) & 0xFF
-            op = dw & 0xFF
+            sdst = (dw >> 16) & 0x7F
+            ssrc1 = (dw >> 8) & 0xFF
+            ssrc0 = dw & 0xFF
+            op = (dw >> 23) & 0x7F
             name = SOP2_OPS.get(op)
             literal = self._fetch(idx + 1) if ssrc0 == SRC_LITERAL else None
             a = wf.read_scalar(ssrc0, literal)
@@ -351,11 +384,14 @@ class ShaderCore:
             wf.pc += 8 if literal is not None else 4
             return
 
-        # VOP2: 0
+        # VOP2: 0 -- field layout per the gfx8 manual (Stage A / V2,
+        # 31 Dec 2026): OP [30:25], VDST [24:17], VSRC1 [16:9],
+        # SRC0 [8:0]. The v0.1 layout was shifted and self-consistent;
+        # corrected with the opcode numbers -- see DESIGN.md.
         if (dw >> 31) == 0:
-            vdst = (dw >> 23) & 0xFF
-            vsrc1 = (dw >> 15) & 0xFF
-            op = (dw >> 9) & 0x3F
+            vdst = (dw >> 17) & 0xFF
+            vsrc1 = (dw >> 9) & 0xFF
+            op = (dw >> 25) & 0x3F
             src0 = dw & 0x1FF
             name = VOP2_OPS.get(op)
             literal = self._fetch(idx + 1) if src0 == 256 + SRC_LITERAL else None
@@ -491,7 +527,7 @@ def sop1(op_name, sdst, ssrc0):
 
 def sop2(op_name, sdst, ssrc0, ssrc1):
     op = {v: k for k, v in SOP2_OPS.items()}[op_name]
-    return (0b10 << 30) | (sdst << 23) | (ssrc1 << 16) | (ssrc0 << 8) | op
+    return (0b10 << 30) | (op << 23) | (sdst << 16) | (ssrc1 << 8) | ssrc0
 
 
 def vop1(op_name, vdst, src0):
@@ -501,7 +537,7 @@ def vop1(op_name, vdst, src0):
 
 def vop2(op_name, vdst, src0, vsrc1):
     op = {v: k for k, v in VOP2_OPS.items()}[op_name]
-    return (vdst << 23) | (vsrc1 << 15) | (op << 9) | src0
+    return (op << 25) | (vdst << 17) | (vsrc1 << 9) | src0
 
 
 def flat(op_name, addr, data=0, vdst=0, saddr=FLAT_SADDR_OFF, offset=0,
@@ -670,11 +706,11 @@ def decode_instruction(program, idx):
         return {"name": name, "format": "SOP1", "text": text,
                 "size": 2 if literal is not None else 1,
                 "sdst": sdst, "ssrc0": ssrc0, "literal": literal}
-    if (dw >> 30) == 0b10:  # SOP2
-        sdst = (dw >> 23) & 0x7F
-        ssrc1 = (dw >> 16) & 0x7F
-        ssrc0 = (dw >> 8) & 0xFF
-        op = dw & 0xFF
+    if (dw >> 30) == 0b10:  # SOP2 (gfx8 layout, Stage A / V2)
+        sdst = (dw >> 16) & 0x7F
+        ssrc1 = (dw >> 8) & 0xFF
+        ssrc0 = dw & 0xFF
+        op = (dw >> 23) & 0x7F
         name = SOP2_OPS.get(op)
         if name is None:
             raise ValueError(f"unsupported SOP2 op {op} at dword {idx}")
@@ -697,10 +733,10 @@ def decode_instruction(program, idx):
         return {"name": name, "format": "VOP1", "text": text,
                 "size": 2 if literal is not None else 1,
                 "vdst": vdst, "src0": src0, "literal": literal}
-    if (dw >> 31) == 0:  # VOP2
-        vdst = (dw >> 23) & 0xFF
-        vsrc1 = (dw >> 15) & 0xFF
-        op = (dw >> 9) & 0x3F
+    if (dw >> 31) == 0:  # VOP2 (gfx8 layout, Stage A / V2)
+        vdst = (dw >> 17) & 0xFF
+        vsrc1 = (dw >> 9) & 0xFF
+        op = (dw >> 25) & 0x3F
         src0 = dw & 0x1FF
         name = VOP2_OPS.get(op)
         if name is None:

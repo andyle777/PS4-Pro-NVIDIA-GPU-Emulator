@@ -271,9 +271,12 @@ def test_flat_refusals():
                           seg=FLAT_SEG_SCRATCH), endpgm])
     # LDS form: no LDS is modelled
     assert refused([*flat("flat_load_dword", 2, vdst=5, lds=1), endpgm])
-    # an opcode outside the table (30 is an atomic in the ISA; the
-    # atomic set is not built here)
-    dw = (0x37 << 26) | (30 << 18)
+    # an opcode outside the table (64 is flat_atomic_swap in the
+    # gfx8 ISA; the atomic set is not built here). Stage A / V2,
+    # 31 Dec 2026: this case previously used opcode 30, which the
+    # gfx8 verification pass showed is flat_store_dwordx3 -- a real
+    # store in the corrected table, not an unknown opcode.
+    dw = (0x37 << 26) | (64 << 18)
     dw2 = 2 | (5 << 24)
     assert refused([dw, dw2, endpgm])
     # truncated: the second dword is missing

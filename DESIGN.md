@@ -41,25 +41,64 @@ dressed as measurements.
   wrong layout it decoded with. The suite now pins the layout with a
   hand-built raw header. Recorded as an audit trail, not edited away:
   a self-consistent test suite is not verification.
-- GCN opcode numbers (SOP1 s_mov_b32=3, SOP2 s_add_u32=0/s_sub_u32=1,
-  SOPP s_nop=0/s_endpgm=1, VOP1 v_mov_b32=1, VOP2 v_add_f32=3,
+- GCN opcode numbers: **RESOLVED 31 Dec 2026** — moved to the
+  Resolved register below (Stage A / V2). The provisional entry that
+  stood here (SOP1 s_mov_b32=3, SOP2 s_add_u32=0/s_sub_u32=1, SOPP
+  s_nop=0/s_endpgm=1, VOP1 v_mov_b32=1, VOP2 v_add_f32=3,
   v_sub_f32=4, v_mul_f32=7, v_add_i32=25, v_sub_i32=26; FLAT
   flat_load_ubyte=8 … flat_load_dwordx4=15, flat_store_byte=24 …
-  flat_store_dwordx4=29): GCN3-lineage
-  values from memory of the ISA manuals, **to be re-verified line by
-  line** against the GCN4 ISA manual in the research pass. The format
-  layouts (field positions) are the stable, documented part — for
-  FLAT, the layout is quoted from the research report (§3.3, sources
-  S1/S2) in `neo/gcn.py`.
+  flat_store_dwordx4=29 — "GCN3-lineage values from memory") is
+  superseded by the Resolved entry; it is quoted there in full so
+  the corrections stay on the record.
 - Timing cycle costs: MODELLED (scalar 1, vector 4), stated as such in
   code, docs and output field names (`cycles_modelled`).
+
+## Resolved register (landed verifications, with sources)
+
+- PM4 IT opcode numbers and header layouts: verified for PS4 in
+  v0.2.0 / corrected in v0.2.1 (entries above).
+- **GCN opcode numbers — resolved 31 Dec 2026 (Stage A / V2).**
+  Verified line by line against the gfx8 (GCN 1.2 / Volcanic Islands,
+  Neo's generation) record: the CLRX GCN ISA opcode tables (GCN 1.2
+  columns for SOP1/SOP2/SOPP/VOP1/VOP2/FLAT), cross-checked against
+  LLVM's AMDGPU tables (the `vop2<SI, VI>` pairs) and Mesa's
+  `aco_opcodes.py` gfx8 column/overrides. The provisional entry it
+  replaces carried the GCN 1.0/1.1 numbers "from memory"; gfx8
+  renumbered SOP1, VOP2 and FLAT, and the pass caught real errors —
+  recorded here, not edited away:
+  - **FIXED** SOP1 s_mov_b32: 3 → **0** (gfx8 op 3 is s_cmov_b64).
+  - **FIXED** VOP2 v_add_f32 3 → **1**, v_sub_f32 4 → **2**,
+    v_mul_f32 7 → **5**. Numbers 25 / 26 confirmed (gfx8 names them
+    v_add_u32 / v_sub_u32; this tree keeps its v_add_i32 / v_sub_i32
+    mnemonics, and the VCC carry-out is not modelled).
+  - **FIXED** the SOP2 and VOP2 field layouts: the v0.1 layouts were
+    shifted (SOP2 OP at [7:0], VOP2 OP at [14:9]) and self-consistent
+    — assembler and decoder agreed, so the suite could not catch it,
+    the v0.2.1 PM4-header failure shape. Correct gfx8 layouts: SOP2
+    OP [29:23], SDST [22:16], SSRC1 [15:8], SSRC0 [7:0]; VOP2 OP
+    [30:25], VDST [24:17], VSRC1 [16:9], SRC0 [8:0]. The suite now
+    pins both layouts with raw hand-built worked-example vectors
+    (`tests/test_opcode_verification.py`, UPGRADE-INTEL item 13).
+  - **FIXED** FLAT loads 8–15 → **16–23** (gfx8 renumbering; the
+    dwordx3/dwordx4 order is 22/23) and stores: flat_store_short
+    25 → **26**, flat_store_dword 26 → **28**, dwordx2 27 → **29**,
+    dwordx3 28 → **30**, dwordx4 29 → **31**. flat_store_byte = 24
+    confirmed unchanged. One existing test changed with the table:
+    its raw "unknown opcode" 30 is flat_store_dwordx3 under gfx8;
+    it now uses 64 (flat_atomic_swap, not built).
+  - **Confirmed unchanged:** SOPP s_nop=0, s_endpgm=1, s_waitcnt=12;
+    SOP2 s_add_u32=0, s_sub_u32=1; VOP1 v_mov_b32=1.
+  - Nothing in the starter set or FLAT tables remains provisional:
+    26 entries, 9 confirmed, 17 fixed, 0 unverified.
 
 ## Roadmap
 
 1. **v0.2 — verification pass.** Research report lands; every
    provisional number confirmed or corrected against the ISA manual
    and PS4-specific sources; corrections land as their own commit with
-   the report cited.
+   the report cited. **LANDED in full 31 Dec 2026** (PM4 half in
+   v0.2.0/v0.2.1; the GCN half as Stage A / V2 — see the Resolved
+   register above).
 2. **v0.3 — memory.** FLAT/global load-store (the wavefront gains a
    memory path; WRITE_DATA's flat dict becomes a real address space),
    buffer resources via user-data SGPRs. **FLAT/global load-store
@@ -71,7 +110,11 @@ dressed as measurements.
    the scratch and LDS segments (refused, no aperture modelled).
 3. **v0.4 — control flow.** Branches (s_branch, s_cbranch_*), EXEC
    save/restore, divergence; per-wavefront thread identity (thread IDs
-   in VGPRs at dispatch), multi-wavefront workgroups.
+   in VGPRs at dispatch), multi-wavefront workgroups. **NOT landed**
+   (recorded plainly 31 Dec 2026): the tree's ruled version v0.4.0
+   comes from the shader-memory commit's own "v0.4" label, not from
+   this item — no branch or divergence code exists in the tree, and
+   this item stays open.
 4. **v0.5 — Neo's signature features.** VOP3P packed FP16 (the
    double-rate math that defines the chip), SDWA; base-compat mode as a
    first-class machine configuration (18 CUs, 800 MHz).
@@ -81,3 +124,7 @@ dressed as measurements.
 6. **Hardening.** Per-TU verification corpus: hand-built PM4 streams and
    shader binaries with known-correct results, so every future opcode
    or format correction lands against a failing test first.
+   **ESTABLISHED 31 Dec 2026 (Stage A / V4):** `corpus/` +
+   `tests/corpus_cases.py` — initial cases cover SOPP/SOP1/SOP2,
+   VOP1/VOP2, EXEC masking, FLAT, GLOBAL and a PM4 dispatch end to
+   end; it grows one case per new family from here.

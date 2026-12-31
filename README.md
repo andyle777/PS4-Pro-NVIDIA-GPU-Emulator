@@ -7,7 +7,7 @@ device profile as data, and a modelled timing annex. Built for study:
 every value in the tree is either traced to a public source or labelled
 as modelled or provisional, in the open.
 
-**Status: v0.3** — complete (29 Dec 2026), plus the shader-memory (FLAT/GLOBAL) upgrade; suite 79/79 tests. A working core, honestly fenced. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU. VOP3P remains quarantined.
+**Status: v0.4.0** — a working core, honestly fenced. (Ruled 31 Dec 2026, Stage A / V1 — one version, one story: this status line said v0.2.2, the shader-memory commit called itself "v0.4", and the estate record said "v0.3 complete + shader-memory", all for the same code. The v0.3 items landed, then the shader-memory work its own commit labelled v0.4 — the current state is ruled **v0.4.0**, and the older labels stand in the dated entries below as the audit trail, not edited away.) The `c3353dbd` release records 23/23 tests, including final wavefront-state observability and inline-float regression coverage. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU.
 
 **28 Dec 2026 maintenance:** Leia's P2 fix landed on top of `c3353dbd` (live head `a529f16c`); the suite stands at 26/26. The emulator remains standalone, and the SH_COMPUTE_* offsets remain provisional.
 
@@ -52,17 +52,20 @@ What runs today:
 - `neo/timing.py` — a timing annex: documented clocks, **modelled**
   (not measured) cycle costs, labelled as such everywhere they surface.
 
+**31 Dec 2026 (Stage A — honesty and verification, v0.4.0):** the GCN opcode-number verification pass (V2) landed and caught real errors, recorded in DESIGN.md's Resolved register: SOP1 `s_mov_b32` 3 → 0, VOP2 `v_add_f32`/`v_sub_f32`/`v_mul_f32` 3/4/7 → 1/2/5, the FLAT gfx8 renumbering (loads 8–15 → 16–23, dword stores at 28–31), and the SOP2 and VOP2 field layouts, which had been assembled and decoded in a shifted, self-consistent layout — the same failure shape as the v0.2.1 PM4 header. One existing test changed with the table (its raw "unknown opcode" 30 is `flat_store_dwordx3` under gfx8). The profile (V3) now carries per-value-group provenance + evidence with a load test that fails when a documented group lacks evidence, an explicit ABSENT list, and `LANES` derived from the profile as the single source. A manufactured verification corpus (V4) — hand-built PM4 streams and shader binaries with hand-computed expected results — is established in `corpus/` + `tests/corpus_cases.py`. Suite: 94/94.
+
 Run the suite: `python3 run_tests.py`.
 
 ## What is provisional, and what is not built
 
-- The GCN opcode numbers are the GCN3-lineage values, fenced
-  **PROVISIONAL** in DESIGN.md: each is being re-verified against the
-  AMD ISA manuals in the research pass. (The PM4 table graduated in
+- The GCN opcode numbers are **RESOLVED** (Stage A / V2, 31 Dec
+  2026): verified line by line against the gfx8 (GCN 1.2) record —
+  the CLRX GCN ISA opcode tables, cross-checked against LLVM's
+  AMDGPU tables and Mesa's aco gfx8 column — and moved to the
+  Resolved register in DESIGN.md with sources. The pass fixed real
+  errors (see the 31 Dec entry above). (The PM4 table graduated in
   v0.2.0: it is the PS4 table now, not the generic CIK one — it caught
-  one wrong number, DRAW_INDEX_2.) The format layouts — field
-  positions, operand decoding, EXEC semantics — are the documented,
-  stable part.
+  one wrong number, DRAW_INDEX_2.)
 - VOP3P packed FP16 (Neo's signature double-rate math) is a research
   item, not an assumption: the encoding appears nowhere in the GCN3
   manual, so its Neo bit-identity stays UNVERIFIED and any decoder for
@@ -73,8 +76,8 @@ Run the suite: `python3 run_tests.py`.
   (refused — no aperture or LDS is modelled), branches/divergence,
   VOP3P, the graphics pipeline, per-wavefront thread identity,
   multi-workgroup dispatch. FLAT/GLOBAL load-store IS built (see the
-  29 Dec shader-memory note above); its opcode numbers are
-  provisional in the same register as the starter tables.
+  29 Dec shader-memory note above); its opcode numbers are resolved
+  in the same register as the starter tables (Stage A / V2).
 
 ## Credits and inspirations
 
