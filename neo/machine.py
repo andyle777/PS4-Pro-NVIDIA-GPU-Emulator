@@ -18,10 +18,26 @@ them). The uconfig block's base is not in the section 2.7 record, so
 uconfig registers keep their own offset-keyed dict rather than being
 assigned an invented place in the image.
 
-Named v0.1 limits (DESIGN.md roadmap): one wavefront per dispatch
-(workgroup dimensions are recorded from the packet body, per-wavefront
-thread identity is not yet injected), programs are supplied by the
+Named v0.1 limits (DESIGN.md roadmap): programs are supplied by the
 harness keyed by their 48-bit PGM address, no graphics pipeline yet.
+
+Stage B / V6 (1 Jan 2027): a dispatch now launches the full grid.
+The DispatchDirect body dims are WORKGROUP counts; the workgroup
+size in threads comes from the SH_COMPUTE_NUM_THREAD_X/Y/Z
+registers (when NUM_THREAD_X was never written the harness default
+is one 64-thread wavefront per workgroup, 64/1/1 -- a harness
+default, stated here, not a hardware claim). Each workgroup runs
+ceil(threads/64) wavefronts. Per-wavefront identity, following the
+ISA's initial-register picture: VGPRs 0/1/2 hold each lane's local
+thread ID (x, y, z within the workgroup); lanes past the
+workgroup's thread count start with their EXEC bit clear (the
+hardware pads the final wavefront the same way); the workgroup IDs
+(x, y, z) are loaded into the SGPRs immediately after the
+USER_SGPR-gated user data (SGPRs user_sgpr, user_sgpr+1,
+user_sgpr+2). Wavefronts of one dispatch share the machine's guest
+memory and run in a fixed order (workgroup x fastest, then y, then
+z; wavefront index ascending) -- a synchronous interpreter's
+deterministic schedule, stated rather than hidden.
 """
 
 from . import pm4
@@ -189,6 +205,8 @@ class Machine:
         if len(body) != 4:
             raise ValueError(f"DispatchDirect body is {len(body)} dwords, wants 4")
         dims = (body[0], body[1], body[2])
+        if any(d == 0 for d in dims):
+            raise ValueError(f"DispatchDirect with a zero grid axis: {dims}")
         if pgm not in self.programs:
             raise KeyError(f"dispatch to unregistered program at 0x{pgm:012X}")
         # Resource counts (item 8): when PGM_RSRC1 was written, its
@@ -216,20 +234,75 @@ class Machine:
             user_sgpr, lds_size = 16, None
         user_data = [self._sh(pm4.SH_COMPUTE_USER_DATA_0 + i)
                      for i in range(user_sgpr)]
+        # Workgroup size in threads (Stage B / V6): the NUM_THREAD_*
+        # registers, read as (x, y, z) thread counts. When
+        # NUM_THREAD_X was never written, the harness default is a
+        # single 64-thread wavefront per workgroup (see the module
+        # header); a written zero in any axis is a malformed launch
+        # and refuses rather than launching nothing silently.
+        nt_flat = pm4.sh_flat(pm4.SH_COMPUTE_NUM_THREAD_X)
+        if nt_flat in self.reg_image:
+            wg_threads = tuple(
+                self._sh(pm4.SH_COMPUTE_NUM_THREAD_X + i) for i in range(3))
+            if any(t == 0 for t in wg_threads):
+                raise ValueError(f"DispatchDirect with NUM_THREAD axis "
+                                 f"of zero: {wg_threads}")
+        else:
+            wg_threads = (64, 1, 1)
+        threads_per_wg = wg_threads[0] * wg_threads[1] * wg_threads[2]
+        wavefronts_per_wg = (threads_per_wg + 63) // 64
         # The core shares this machine's guest memory dict, so a
         # kernel's FLAT/GLOBAL traffic lands in the same address
         # space WriteData writes (one memory, two writers -- the
         # Stage-4 acceptance shape, research report section 6).
-        core = ShaderCore(self.programs[pgm], sgpr_init=user_data,
-                          sgpr_count=sgpr_count, vgpr_count=vgpr_count,
-                          memory=self.memory)
-        wf = core.run()
-        self.last_core = core
-        # Surface the wavefront's synchronisation simplifications in
+        cores = []
+        for gz in range(dims[2]):
+            for gy in range(dims[1]):
+                for gx in range(dims[0]):
+                    for w in range(wavefronts_per_wg):
+                        sgpr_init = list(user_data) + [gx, gy, gz]
+                        local_ids = []
+                        exec_mask = 0
+                        for lane in range(64):
+                            lid = w * 64 + lane
+                            if lid < threads_per_wg:
+                                exec_mask |= 1 << lane
+                                local_ids.append((
+                                    lid % wg_threads[0],
+                                    (lid // wg_threads[0]) % wg_threads[1],
+                                    lid // (wg_threads[0] * wg_threads[1])))
+                            else:
+                                local_ids.append((0, 0, 0))
+                        core = ShaderCore(
+                            self.programs[pgm], sgpr_init=sgpr_init,
+                            sgpr_count=sgpr_count, vgpr_count=vgpr_count,
+                            memory=self.memory, local_ids=local_ids,
+                            exec_mask=exec_mask)
+                        core.run()
+                        core.workgroup_id = (gx, gy, gz)
+                        core.wavefront_index = w
+                        cores.append(core)
+        self.last_core = cores[-1] if cores else None
+        # The record's "wavefront" stays the FIRST wavefront (the
+        # pre-Stage-B shape for single-wavefront dispatches, which
+        # are still the common case); "wavefronts" carries them all.
+        wf = cores[0].wf if cores else None
+        # Surface the wavefronts' synchronisation simplifications in
         # the dispatch record and the machine log (item 17).
-        wf_simplifications = [dict(e) for e in wf.simplifications]
+        wf_simplifications = []
+        for c in cores:
+            for e in c.wf.simplifications:
+                wf_simplifications.append(
+                    {**e, "workgroup": c.workgroup_id,
+                     "wavefront_index": c.wavefront_index})
         for entry in wf_simplifications:
             self.simplifications.append({**entry, "program": pgm})
+        # Aggregate stats across the dispatch's wavefronts (the
+        # single-wavefront case is exactly the pre-Stage-B record).
+        agg_stats = {"scalar": 0, "vector": 0, "instructions": 0}
+        for c in cores:
+            for k in agg_stats:
+                agg_stats[k] += c.wf.stats[k]
         # Timing annex switch (item 13): OFF charges through the
         # original two-class cycles_for() -- the pre-annex charge
         # expressions, unchanged; the record then differs from the
@@ -241,14 +314,14 @@ class Machine:
         # test: tests/test_annex_switch.py).
         annex = annex_enabled(self.timing_annex)
         if annex:
-            cycles = cycles_for_per_class(wf.stats)
+            cycles = cycles_for_per_class(agg_stats)
         else:
-            cycles = cycles_for(wf.stats)
+            cycles = cycles_for(agg_stats)
         record = {
             "program": pgm,
             "dims": dims,
             "initiator": body[3],
-            "stats": dict(wf.stats),
+            "stats": agg_stats,
             "cycles_modelled": cycles,
             "duration_ns_modelled": duration_ns(cycles, self.mode),
             "timing_annex": annex,
@@ -260,6 +333,9 @@ class Machine:
                 "lds_size": lds_size,
             },
             "wavefront": wf,
+            "wavefronts": [c.wf for c in cores],
+            "workgroup_threads": wg_threads,
+            "wavefront_count": len(cores),
         }
         if annex:
             record["cycles_by_class"] = cycles_by_class(wf.stats)

@@ -32,3 +32,8 @@ Initial coverage (31 Dec 2026): SOPP/SOP1/SOP2 scalar chain, VOP1,
 VOP2 float and integer, EXEC-masked vector write, FLAT store→load,
 GLOBAL load with an SGPR base, and a PM4 SET_SH_REG → DISPATCH_DIRECT
 stream end to end.
+
+Stage B growth (1 Jan 2027), one case per new family as the rule
+above requires: VOPC/CMPX masking, SMEM load, a scalar loop with a
+branch, saveexec EXEC handling, VOP3A FMA, and an SDWA byte slice —
+13 cases in total.

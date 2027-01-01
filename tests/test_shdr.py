@@ -75,8 +75,14 @@ def test_pm4_stream_dispatches_staged_kernel_and_eop_fires():
     assert ("EventWriteEop", [0]) in m.events
     assert len(dispatches) == 1
     wf = dispatches[0]["wavefront"]
-    # results match the bare-kernel run
-    bare = ShaderCore(kernel(), sgpr_init=[20, 22]).run()
+    # Results match the bare-kernel run. Stage B / V6 re-based this
+    # comparison (1 Jan 2027): a dispatch now seeds thread identity
+    # (v0/v1/v2 = local IDs, SGPRs after the user data = workgroup
+    # IDs), so the bare run is seeded the same way -- a 1x1x1 grid
+    # of one 64-thread workgroup: local IDs (lane, 0, 0), workgroup
+    # ID (0, 0, 0) in s2..s4.
+    bare = ShaderCore(kernel(), sgpr_init=[20, 22, 0, 0, 0],
+                      local_ids=[(lane, 0, 0) for lane in range(64)]).run()
     assert wf.vgpr == bare.vgpr and wf.sgpr == bare.sgpr
     assert all(wf.vgpr[lane][3] == 42 for lane in range(64))
     # guest memory matches the bare run's WriteData traffic
@@ -84,7 +90,9 @@ def test_pm4_stream_dispatches_staged_kernel_and_eop_fires():
     bare_machine.run_stream(
         [pm4.header3(pm4.IT_WRITE_DATA, 5), 0, 0x100, 0, 0xAA, 0xBB])
     assert m.memory == bare_machine.memory == {0x40: 0xAA, 0x41: 0xBB}
-    # USER_SGPR=2 from the staged RSRC2 gated the load: s2 stayed 0
+    # USER_SGPR=2 from the staged RSRC2 gated the user-data load to
+    # s0..s1; s2 carries the workgroup ID x instead (Stage B / V6),
+    # which is 0 for this 1x1x1 grid.
     assert wf.sgpr[2] == 0
 
 

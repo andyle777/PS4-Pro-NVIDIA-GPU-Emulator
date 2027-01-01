@@ -9,8 +9,9 @@ corpus/README.md for the rules for growing this file.
 """
 
 from neo import pm4
-from neo.gcn import (flat, sgpr_operand, sop1, sop2, sopp, vop1, vop2,
-                     FLAT_SEG_GLOBAL, bits_of_f32)
+from neo.gcn import (SRC_LITERAL, SRC_SDWA, flat, sdwa_dword,
+                     sgpr_operand, smem, sop1, sop2, sopc, sopp, vop1,
+                     vop2, vop3a, vopc, FLAT_SEG_GLOBAL, bits_of_f32)
 
 CASES = [
     {
@@ -91,6 +92,93 @@ CASES = [
             sopp("s_endpgm"),
         ],
         "expect": {"vgpr": {5: 0xFEEDFACE}},
+    },
+    # -- Stage B families (1 Jan 2027): one case per new family,
+    #    hand-computed, per this file's growing rule.
+    {
+        "name": "vopc_cmpx_mask",
+        "kind": "shader",
+        "sgpr_init": [5, 5, 77],
+        "program": [
+            vop1("v_mov_b32", 1, sgpr_operand(0)),   # v1 = 5
+            vop1("v_mov_b32", 2, sgpr_operand(1)),   # v2 = 5
+            vopc("v_cmpx_eq_i32", 1, 2),   # VCC = all ones; EXEC = VCC
+            vop1("v_mov_b32", 3, sgpr_operand(2)),   # v3 = 77
+            sopp("s_endpgm"),
+        ],
+        "expect": {"vgpr": {3: 77}},
+    },
+    {
+        "name": "smem_load_dword",
+        "kind": "shader",
+        "sgpr_init": [64, 0],               # SMEM base pair: byte 64
+        "memory_in": {16: 0x0000ABCD},
+        "program": [
+            *smem("s_load_dword", 4, 0, offset=0),   # s4 = dword 16
+            vop1("v_mov_b32", 1, sgpr_operand(4)),
+            sopp("s_endpgm"),
+        ],
+        "expect": {"sgpr": {4: 0x0000ABCD}, "vgpr": {1: 0x0000ABCD}},
+    },
+    {
+        "name": "scalar_loop_branch",
+        "kind": "shader",
+        "program": [
+            sop1("s_mov_b32", 5, 128),              # sum = 0
+            sop1("s_mov_b32", 6, 129),              # i = 1
+            sop1("s_mov_b32", 7, SRC_LITERAL), 4,   # N = 4
+            sop2("s_add_u32", 5, 5, 6),             # loop: sum += i
+            sop2("s_add_u32", 6, 6, 129),           # i += 1
+            sopc("s_cmp_le_i32", 6, 7),
+            sopp("s_cbranch_scc1", -4),
+            sopp("s_endpgm"),
+        ],
+        "expect": {"sgpr": {5: 10, 6: 5}},          # 1+2+3+4 = 10
+    },
+    {
+        "name": "saveexec_exec_mask",
+        "kind": "shader",
+        "sgpr_init": [9],
+        "exec_mask": 0b1010,                  # lanes 1 and 3 active
+        "program": [
+            # VCC starts 0: EXEC |= VCC leaves EXEC at 0b1010, and
+            # the old EXEC (0b1010) lands in s4.
+            sop1("s_or_saveexec_b64", 4, 106),
+            vop1("v_mov_b32", 3, sgpr_operand(0)),
+            sopp("s_endpgm"),
+        ],
+        "expect": {"sgpr": {4: 0b1010},
+                   "vgpr_lane": {3: {0: 0, 1: 9, 2: 0, 3: 9}}},
+    },
+    {
+        "name": "vop3a_fma",
+        "kind": "shader",
+        "sgpr_init": [bits_of_f32(1.5), bits_of_f32(2.0),
+                      bits_of_f32(0.25)],
+        "program": [
+            vop1("v_mov_b32", 1, sgpr_operand(0)),
+            vop1("v_mov_b32", 2, sgpr_operand(1)),
+            vop1("v_mov_b32", 3, sgpr_operand(2)),
+            *vop3a("v_fma_f32", 4, 1, 2, 3),   # 1.5*2.0 + 0.25
+            sopp("s_endpgm"),
+        ],
+        "expect": {"vgpr": {4: bits_of_f32(3.25)}},
+    },
+    {
+        "name": "sdwa_byte_slice",
+        "kind": "shader",
+        "sgpr_init": [0xAABBCCDD, 0x11223344],
+        "program": [
+            vop1("v_mov_b32", 1, sgpr_operand(0)),
+            vop1("v_mov_b32", 2, sgpr_operand(1)),
+            # byte0 of v1 (0xDD) + byte1 of v2 (0x33) = 0x110 ->
+            # byte 0x10 at byte1 of v3 (from 0, preserve) = 0x1000.
+            vop2("v_add_i32", 3, 256 + SRC_SDWA, 2),
+            sdwa_dword(1, dst_sel=1, dst_unused=2, src0_sel=0,
+                       src1_sel=1),
+            sopp("s_endpgm"),
+        ],
+        "expect": {"vgpr": {3: 0x00001000}},
     },
     {
         "name": "pm4_dispatch_scalar_add",

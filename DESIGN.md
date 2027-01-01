@@ -13,8 +13,10 @@ the gaps the record leaves — gaps are marked, never papered over.
                      │  WRITE_DATA -> guest memory
                      ▼  DISPATCH_DIRECT
                    shader core (neo/gcn.py): 64-lane wavefront,
-                   SGPR/VGPR, EXEC mask, SOPP/SOP1/SOP2 + VOP1/VOP2,
-                   FLAT/GLOBAL memory load-store into guest memory
+                   SGPR/VGPR, EXEC mask, SOPP/SOP1/SOP2/SOPC + VOP1/
+                   VOP2/VOPC/VOP3A, SMEM + FLAT/GLOBAL memory
+                   load-store into guest memory, branches and
+                   divergence, SDWA (Stage B, 1 Jan 2027)
                      │
                      ▼
                    timing annex (neo/timing.py): cycle account from
@@ -90,6 +92,33 @@ dressed as measurements.
     SOP2 s_add_u32=0, s_sub_u32=1; VOP1 v_mov_b32=1.
   - Nothing in the starter set or FLAT tables remains provisional:
     26 entries, 9 confirmed, 17 fixed, 0 unverified.
+- **Stage B opcode tables — resolved 1 Jan 2027.** The families
+  Stage B added (SOPP branches 2/4–9, SOPC 0–11, SOP1 s_mov_b64=1
+  and the saveexec family 32–39, VOPC ranges, SMEM loads 0–4 /
+  stores 16–18, VOP3A 257/258/261 + 449/459/464/467/470, the SDWA
+  field layout) were taken from the same gfx8 record as the V2
+  pass: the CLRX GCN ISA opcode tables (GCN 1.2 columns for SOPP,
+  SOP1, SOPC, VOPC, SMEM, VOP3), cross-checked against LLVM's
+  AMDGPU tables (the sopp_vi disassembly vectors agree byte for
+  byte with the branch encodings used here). Each family is pinned
+  by a raw hand-built worked-example vector in its test file
+  (UPGRADE-INTEL item 13). Two findings recorded, not edited away:
+  - **SMEM opcode field position — the estate research report is
+    corrected.** Its section 3.3 places the gfx8 SMEM OP field at
+    [21:18]; the CLRX GCN 1.2 SMEM table and LLVM's VI SMEM
+    encoding both place an 8-bit OP at [25:18]. This tree decodes
+    the full 8-bit field at [25:18] and requires an exact table
+    match. For every opcode implemented (all < 32, with bits
+    [25:22] as encoded by this tree's assembler = the low bits of
+    the 8-bit field) an encoding assembled under one reading with
+    the other reading's spare bits zero is the same dword; an
+    encoding that sets bits [25:22] outside the implemented table
+    is refused as an unsupported op, never aliased onto a load.
+  - **The gfx8 saveexec renumbering is real:** s_and_saveexec_b64
+    is SOP1 32 on gfx8 (36 on GCN 1.0/1.1); the whole family sits
+    at 32–39 in the GCN 1.2 column. A decoder built from the older
+    column would execute s_setpc/s_swappc-shaped encodings as
+    saveexec — the tables here pin the gfx8 numbers.
 
 ## Roadmap
 
@@ -114,10 +143,33 @@ dressed as measurements.
    (recorded plainly 31 Dec 2026): the tree's ruled version v0.4.0
    comes from the shader-memory commit's own "v0.4" label, not from
    this item — no branch or divergence code exists in the tree, and
-   this item stays open.
+   this item stays open. **LANDED 1 Jan 2027 (Stage B / V6)** — the
+   record above stands as the audit trail: SOPP branches and
+   s_cbranch_* (scc/vcc/exec forms), SOPC scalar compares writing
+   SCC, the SOP1 s_*_saveexec_b64 family and s_mov_b64, the
+   v_cmp → s_and_saveexec → restore → s_andn2_saveexec → restore
+   divergence idiom (acceptance: tests/test_control_flow.py), thread
+   identity in VGPRs 0/1/2 and workgroup IDs in the SGPRs after the
+   user data at dispatch, and multi-workgroup / multi-wavefront
+   dispatch (acceptance: tests/test_dispatch_identity.py). Its
+   prerequisites landed with it as Stage B / V5: VOPC vector
+   compares writing VCC (plus the CMPX forms writing EXEC) and SMEM
+   scalar memory loads/stores (the plain s_load_*/s_store_* forms;
+   S_BUFFER_* refused — the V# descriptor fence). Stage B / V7
+   (VOP3A FP32 three-operand forms with ABS/NEG/OMOD/CLAMP, the
+   FMA-rounds-once vs MAD-rounds-twice distinction pinned by a
+   last-bit vector) is core growth in the same landing, not a
+   roadmap item of its own.
 4. **v0.5 — Neo's signature features.** VOP3P packed FP16 (the
    double-rate math that defines the chip), SDWA; base-compat mode as a
-   first-class machine configuration (18 CUs, 800 MHz).
+   first-class machine configuration (18 CUs, 800 MHz). **PARTIALLY
+   landed 1 Jan 2027 (Stage B / V8): SDWA only** (gfx8 layout, on
+   VOP1/VOP2; the gfx9 SDWAB/VOPC form refused). VOP3P remains
+   quarantined and absent — the VOP3A decoder now actively refuses
+   its 11010011 prefix — and base-compat mode is not built. This
+   item therefore stays open, and the tree's version is ruled
+   **v0.4.1**, not v0.5.0: item 3 landed in full, item 4 in part
+   only (see the README status line, 1 Jan 2027).
 5. **Later — graphics.** Vertex/geometry stages, the ID buffer's
    checkerboard contract, export/ROP path — the stages where shadPS4's
    recompiler is the architecture-level reference (principles only).
@@ -127,4 +179,6 @@ dressed as measurements.
    **ESTABLISHED 31 Dec 2026 (Stage A / V4):** `corpus/` +
    `tests/corpus_cases.py` — initial cases cover SOPP/SOP1/SOP2,
    VOP1/VOP2, EXEC masking, FLAT, GLOBAL and a PM4 dispatch end to
-   end; it grows one case per new family from here.
+   end; it grows one case per new family from here. **Grown
+   1 Jan 2027 (Stage B):** one case per Stage B family (VOPC/CMPX,
+   SMEM, scalar loop/branch, saveexec, VOP3A FMA, SDWA) — 13 cases.

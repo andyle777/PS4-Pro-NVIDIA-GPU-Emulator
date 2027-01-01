@@ -7,7 +7,7 @@ device profile as data, and a modelled timing annex. Built for study:
 every value in the tree is either traced to a public source or labelled
 as modelled or provisional, in the open.
 
-**Status: v0.4.0** — a working core, honestly fenced. (Ruled 31 Dec 2026, Stage A / V1 — one version, one story: this status line said v0.2.2, the shader-memory commit called itself "v0.4", and the estate record said "v0.3 complete + shader-memory", all for the same code. The v0.3 items landed, then the shader-memory work its own commit labelled v0.4 — the current state is ruled **v0.4.0**, and the older labels stand in the dated entries below as the audit trail, not edited away.) The `c3353dbd` release records 23/23 tests, including final wavefront-state observability and inline-float regression coverage. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU.
+**Status: v0.4.1** — a working core, honestly fenced. (Ruled 31 Dec 2026, Stage A / V1 — one version, one story: this status line said v0.2.2, the shader-memory commit called itself "v0.4", and the estate record said "v0.3 complete + shader-memory", all for the same code. The v0.3 items landed, then the shader-memory work its own commit labelled v0.4 — the current state is ruled **v0.4.0**, and the older labels stand in the dated entries below as the audit trail, not edited away.) (Stage B ruling, 1 Jan 2027: the roadmap's v0.4 item — control flow — has now landed in full, and the v0.5 item has landed in part (SDWA yes; VOP3P still quarantined, base-compat mode not built), so this state is ruled **v0.4.1**, not v0.5.0 — see the 1 Jan 2027 entry below and DESIGN.md's roadmap.) The `c3353dbd` release records 23/23 tests, including final wavefront-state observability and inline-float regression coverage. It is a Python reference model, not a complete console emulator or a cycle-accurate physical GPU.
 
 **28 Dec 2026 maintenance:** Leia's P2 fix landed on top of `c3353dbd` (live head `a529f16c`); the suite stands at 26/26. The emulator remains standalone, and the SH_COMPUTE_* offsets remain provisional.
 
@@ -36,8 +36,10 @@ What runs today:
   cross-checked against AMD's KFD header — see DESIGN.md).
 - `neo/gcn.py` — a GCN wavefront shader core: 64 lanes, per-lane VGPRs,
   shared SGPRs, EXEC masking, inline and literal constants; decodes and
-  executes a starter set (SOPP/SOP1/SOP2 scalar ops, VOP1/VOP2 vector
-  integer and float ops) plus FLAT/GLOBAL shader memory load-store.
+  executes SOPP/SOP1/SOP2/SOPC scalar ops (branches and divergence
+  included), VOP1/VOP2/VOPC vector ops, VOP3A three-operand FP32
+  forms, SDWA sub-dword addressing, and SMEM plus FLAT/GLOBAL shader
+  memory load-store (Stage B, 1 Jan 2027).
 - `neo/machine.py` — the command processor driving the core:
   SET_SH_REG → DISPATCH_DIRECT runs a registered program end to end;
   WRITE_DATA lands in observable guest memory, and the core's
@@ -53,6 +55,8 @@ What runs today:
   (not measured) cycle costs, labelled as such everywhere they surface.
 
 **31 Dec 2026 (Stage A — honesty and verification, v0.4.0):** the GCN opcode-number verification pass (V2) landed and caught real errors, recorded in DESIGN.md's Resolved register: SOP1 `s_mov_b32` 3 → 0, VOP2 `v_add_f32`/`v_sub_f32`/`v_mul_f32` 3/4/7 → 1/2/5, the FLAT gfx8 renumbering (loads 8–15 → 16–23, dword stores at 28–31), and the SOP2 and VOP2 field layouts, which had been assembled and decoded in a shifted, self-consistent layout — the same failure shape as the v0.2.1 PM4 header. One existing test changed with the table (its raw "unknown opcode" 30 is `flat_store_dwordx3` under gfx8). The profile (V3) now carries per-value-group provenance + evidence with a load test that fails when a documented group lacks evidence, an explicit ABSENT list, and `LANES` derived from the profile as the single source. A manufactured verification corpus (V4) — hand-built PM4 streams and shader binaries with hand-computed expected results — is established in `corpus/` + `tests/corpus_cases.py`. Suite: 94/94.
+
+**1 Jan 2027 (Stage B — core growth, v0.4.1):** the families the gfx8 record already supports, landed in dependency order. **V5:** VOPC vector compares (the six ordinary relations for f32/i32/u32, VCC forms plus the CMPX forms that also write EXEC; inactive lanes' VCC bits zeroed, as the manual states) and SMEM scalar memory loads/stores (s_load_dword×1–16, s_store_dword×1–4, immediate or SGPR offset, against the same guest memory as FLAT/GLOBAL; the S_BUFFER_* forms refuse — they take a V# resource descriptor whose layout is not in this tree's sourced record, the MUBUF fence). **V6 (DESIGN roadmap item 3, landed in full):** SOPP branches (s_branch, s_cbranch_scc0/1, _vccz/nz, _execz/nz), SOPC scalar compares writing SCC, the SOP1 s_*_saveexec_b64 family and s_mov_b64 EXEC/VCC moves, and the divergence idiom proven end to end (v_cmp → s_and_saveexec → side A → restore → s_andn2_saveexec → side B → restore, hand-computed per-lane outputs); a scalar loop summing 1..N is the control-flow acceptance. Dispatch now launches the full grid: workgroup counts from the packet body, workgroup size from NUM_THREAD_X/Y/Z (harness default 64/1/1 when unwritten), per-lane local thread IDs in VGPRs 0/1/2, workgroup IDs in the SGPRs after the user data, lanes past the thread count starting EXEC-masked off. Two existing tests were re-based by this change and say so in place (the opcode-table pin now covers the extended SOPP/SOP1 tables; the Shdr acceptance compares against an identity-seeded bare run). **V7:** VOP3A FP32 forms — v_fma_f32, v_mad_f32, the VOP3 encodings of v_add/sub/mul_f32, v_min3/max3/med3_f32 — with ABS/NEG input modifiers, OMOD and CLAMP; FMA rounds once (exact rational arithmetic), MAD rounds the product first, and a last-bit vector pins the difference. **V8 (roadmap item 4, in part):** SDWA sub-dword addressing in the gfx8 layout on VOP1/VOP2 (slice selects, SEXT, DST_UNUSED pad-zero/pad-sext/preserve, CLAMP), proven by a byte-slice kernel. Every family carries manual worked-example raw vectors and disassembler round-trips; the corpus grew one case per family (13 cases). One source correction landed with V5 and is recorded in DESIGN.md's Resolved register: the estate research report's SMEM opcode field position ([21:18]) disagrees with the CLRX GCN 1.2 table and LLVM's VI encoding ([25:18], 8-bit) — the tree follows the latter and refuses encodings outside the implemented table rather than aliasing them. Still not built, named rather than silent: VOP3P (quarantined — the VOP3A decoder now actively refuses its prefix), base-compat mode, MUBUF/MTBUF, S_BUFFER_*, FLAT/GLOBAL atomics, the scratch/LDS segments, DPP, the graphics pipeline. Suite: 139/139.
 
 Run the suite: `python3 run_tests.py`.
 
@@ -71,13 +75,17 @@ Run the suite: `python3 run_tests.py`.
   manual, so its Neo bit-identity stays UNVERIFIED and any decoder for
   it will be quarantined as a hypothesis until evidence lands.
 - Not built yet (roadmap in DESIGN.md): MUBUF/MTBUF buffer
-  instructions (the V# resource-descriptor bit layout is not in the
-  sourced record), FLAT/GLOBAL atomics and the scratch/LDS segments
-  (refused — no aperture or LDS is modelled), branches/divergence,
-  VOP3P, the graphics pipeline, per-wavefront thread identity,
-  multi-workgroup dispatch. FLAT/GLOBAL load-store IS built (see the
-  29 Dec shader-memory note above); its opcode numbers are resolved
-  in the same register as the starter tables (Stage A / V2).
+  instructions and the SMEM S_BUFFER_* forms (the V# resource-
+  descriptor bit layout is not in the sourced record), FLAT/GLOBAL
+  atomics and the scratch/LDS segments (refused — no aperture or
+  LDS is modelled), VOP3P (quarantined), base-compat mode, DPP, the
+  graphics pipeline. Branches/divergence, per-wavefront thread
+  identity, multi-workgroup dispatch, VOPC, SMEM, VOP3A and SDWA
+  ARE built (Stage B, 1 Jan 2027 — see the dated entry above).
+  FLAT/GLOBAL load-store IS built (see the 29 Dec shader-memory
+  note above); its opcode numbers are resolved in the same register
+  as the starter tables (Stage A / V2), and the Stage B tables are
+  resolved in the register entry dated 1 Jan 2027.
 
 ## Credits and inspirations
 

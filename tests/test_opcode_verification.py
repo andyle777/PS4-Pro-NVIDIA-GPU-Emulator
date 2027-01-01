@@ -25,8 +25,22 @@ S_ENDPGM = 0xBF810000  # SOPP: encoding 0x17F << 23, op 1 << 16
 
 
 def test_tables_are_the_gfx8_values():
-    assert SOPP_OPS == {0: "s_nop", 1: "s_endpgm", 12: "s_waitcnt"}
-    assert SOP1_OPS == {0: "s_mov_b32"}
+    # Stage B (1 Jan 2027) extended SOPP/SOP1 with the branch and
+    # saveexec families; every Stage A entry below is unchanged --
+    # the extensions are pinned here in full so a silent renumber
+    # of either generation's entries fails this test.
+    assert SOPP_OPS == {0: "s_nop", 1: "s_endpgm", 12: "s_waitcnt",
+                        2: "s_branch", 4: "s_cbranch_scc0",
+                        5: "s_cbranch_scc1", 6: "s_cbranch_vccz",
+                        7: "s_cbranch_vccnz", 8: "s_cbranch_execz",
+                        9: "s_cbranch_execnz"}
+    assert SOP1_OPS == {0: "s_mov_b32", 1: "s_mov_b64",
+                        32: "s_and_saveexec_b64", 33: "s_or_saveexec_b64",
+                        34: "s_xor_saveexec_b64",
+                        35: "s_andn2_saveexec_b64",
+                        36: "s_orn2_saveexec_b64",
+                        37: "s_nand_saveexec_b64", 38: "s_nor_saveexec_b64",
+                        39: "s_xnor_saveexec_b64"}
     assert SOP2_OPS == {0: "s_add_u32", 1: "s_sub_u32"}
     assert VOP1_OPS == {1: "v_mov_b32"}
     assert VOP2_OPS == {1: "v_add_f32", 2: "v_sub_f32", 5: "v_mul_f32",
