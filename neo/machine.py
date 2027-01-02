@@ -42,6 +42,7 @@ deterministic schedule, stated rather than hidden.
 
 from . import pm4
 from .gcn import ShaderCore
+from .profile import MODES
 from .timing import (annex_enabled, cycles_by_class, cycles_for,
                     cycles_for_per_class, duration_ns)
 
@@ -93,7 +94,15 @@ class Machine:
         self.uconfig_regs = {}      # no sourced block base yet (see header)
         self.memory = {}            # dword address -> dword value
         self.programs = programs or {}   # 48-bit address -> [dwords]
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}: the profile "
+                             f"carries {sorted(MODES)}")
         self.mode = mode
+        # SetShRegOffset (IT 0x77) state: a persistent dword offset
+        # added to the reg_offset of subsequent SET_SH_REG packets
+        # (UPGRADE-INTEL.md section 2.5, from the shadPS4 body
+        # definition). Zero until a stream sets it.
+        self.sh_reg_offset = 0
         self.timing_annex = timing_annex
         self.events = []
         self.dispatches = []
@@ -143,6 +152,11 @@ class Machine:
                 raise ValueError(f"{pkt.name} packet with empty body: "
                                  f"no reg_offset dword")
             offset = body[0] & 0xFFFF  # reg_offset lives in bits [15:0]
+            if op == pm4.IT_SET_SH_REG:
+                # The persistent SetShRegOffset state applies to SH
+                # writes only (section 2.5); the other blocks'
+                # offsets are carried as written.
+                offset += self.sh_reg_offset
             if op == pm4.IT_SET_UCONFIG_REG:
                 for i, v in enumerate(body[1:]):
                     self.uconfig_regs[offset + i] = v
@@ -152,6 +166,15 @@ class Machine:
                         pm4.IT_SET_CONFIG_REG: pm4.CONFIG_BLOCK_BASE}[op]
                 for i, v in enumerate(body[1:]):
                     self.reg_image[base + offset + i] = v
+        elif op == pm4.IT_SET_SH_REG_OFFSET:
+            # SetShRegOffset (0x77): body[0] sets the persistent
+            # offset added to subsequent SET_SH_REG reg_offsets
+            # (UPGRADE-INTEL.md section 2.5). State-setting, like the
+            # Set*Reg handlers: no event is recorded.
+            if not body:
+                raise ValueError("SetShRegOffset packet with empty "
+                                 "body: no offset dword")
+            self.sh_reg_offset = body[0] & 0xFFFF
         elif op == pm4.IT_WRITE_DATA:
             # body: [control, addr_lo, addr_hi, data...] -- the three
             # leading dwords are indexed, so they are validated first
@@ -338,5 +361,9 @@ class Machine:
             "wavefront_count": len(cores),
         }
         if annex:
-            record["cycles_by_class"] = cycles_by_class(wf.stats)
+            # The breakdown is of the dispatch's aggregate stats --
+            # the same account cycles_modelled charges -- not of the
+            # first wavefront alone (the two agree only for
+            # single-wavefront dispatches).
+            record["cycles_by_class"] = cycles_by_class(agg_stats)
         self.dispatches.append(record)

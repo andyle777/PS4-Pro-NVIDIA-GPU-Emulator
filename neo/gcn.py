@@ -397,6 +397,7 @@ class Wavefront:
     # -- operand reads -------------------------------------------------
     def read_scalar(self, code, literal=None):
         if code <= 103:
+            self.require_sgpr(code)
             return self.sgpr[code]
         if code == SRC_VCC_LO:
             return self.vcc & MASK32
@@ -435,6 +436,7 @@ class Wavefront:
 
     def read_vector(self, code, lane, literal=None):
         if code <= 255:
+            self.require_vgpr(code)
             return self.vgpr[lane][code]
         return self.read_scalar(code - 256, literal)
 
@@ -459,6 +461,20 @@ class Wavefront:
         if code == SRC_NEG_ONE:
             return (1 << 64) - 1
         raise ValueError(f"unsupported 64-bit scalar operand code {code}")
+
+    # -- register-file bounds (the refusal style read_scalar64 and
+    #    the SMEM path already use: a register index outside the
+    #    launch's sized file is a ValueError with the file size
+    #    named, never a bare IndexError) ------------------------------
+    def require_sgpr(self, code):
+        if code >= len(self.sgpr):
+            raise ValueError(f"scalar register s{code} exceeds the "
+                             f"{len(self.sgpr)}-register scalar file")
+
+    def require_vgpr(self, reg):
+        if reg >= len(self.vgpr[0]):
+            raise ValueError(f"vector register v{reg} exceeds the "
+                             f"{len(self.vgpr[0])}-register vector file")
 
     def write_scalar64(self, code, value):
         """Write a 64-bit scalar destination: an SGPR pair, VCC
@@ -594,6 +610,7 @@ class ShaderCore:
                 elif sdst == SRC_EXEC_HI:
                     wf.exec_mask = (wf.exec_mask & MASK32) | (value << 32)
                 else:
+                    wf.require_sgpr(sdst)
                     wf.sgpr[sdst] = value
             elif name == "s_mov_b64":
                 wf.write_scalar64(sdst, wf.read_scalar64(ssrc0, literal))
@@ -687,6 +704,8 @@ class ShaderCore:
             if src0 == 256 + SRC_SDWA:
                 # SDWA (Stage B / V8): the next dword refines SRC0.
                 sdwa = _sdwa_fields(self._fetch(idx + 1))
+                wf.require_vgpr(vdst)
+                wf.require_vgpr(sdwa["src0"])
                 for lane in range(LANES):
                     if (wf.exec_mask >> lane) & 1:
                         raw = wf.vgpr[lane][sdwa["src0"]]
@@ -698,6 +717,7 @@ class ShaderCore:
                 return
             literal = self._fetch(idx + 1) if src0 == 256 + SRC_LITERAL else None
             if name == "v_mov_b32":
+                wf.require_vgpr(vdst)
                 for lane in range(LANES):
                     if (wf.exec_mask >> lane) & 1:
                         wf.vgpr[lane][vdst] = wf.read_vector(src0, lane, literal)
@@ -723,6 +743,7 @@ class ShaderCore:
             literal = self._fetch(idx + 1) if src0 == 256 + SRC_LITERAL else None
             rel = name.split("_")[2]  # v_cmp_<rel>_<kind> / v_cmpx_...
             kind = name.rsplit("_", 1)[1]
+            wf.require_vgpr(vsrc1)
             result = 0
             for lane in range(LANES):
                 if not ((wf.exec_mask >> lane) & 1):
@@ -761,6 +782,9 @@ class ShaderCore:
                 # SDWA (Stage B / V8): the next dword refines both
                 # sources' slices and the destination slice.
                 sdwa = _sdwa_fields(self._fetch(idx + 1))
+                wf.require_vgpr(vdst)
+                wf.require_vgpr(sdwa["src0"])
+                wf.require_vgpr(vsrc1)
                 for lane in range(LANES):
                     if not ((wf.exec_mask >> lane) & 1):
                         continue
@@ -773,6 +797,8 @@ class ShaderCore:
                 wf.pc += 8
                 return
             literal = self._fetch(idx + 1) if src0 == 256 + SRC_LITERAL else None
+            wf.require_vgpr(vdst)
+            wf.require_vgpr(vsrc1)
             for lane in range(LANES):
                 if not ((wf.exec_mask >> lane) & 1):
                     continue
@@ -823,6 +849,7 @@ class ShaderCore:
             dw2 = self._fetch(idx + 1)
             fields = _vop3a_fields(dw, dw2)
             name = fields["name"]
+            wf.require_vgpr(fields["vdst"])
             for lane in range(LANES):
                 if not ((wf.exec_mask >> lane) & 1):
                     continue
@@ -846,6 +873,10 @@ class ShaderCore:
             fields = _flat_fields(dw, dw2)
             name = fields["name"]
             kind, count, size, signed = FLAT_SHAPES[name]
+            if kind == "load":
+                wf.require_vgpr(fields["vdst"] + count - 1)
+            else:
+                wf.require_vgpr(fields["data"] + count - 1)
             for lane in range(LANES):
                 if not ((wf.exec_mask >> lane) & 1):
                     continue
@@ -882,9 +913,14 @@ class ShaderCore:
         if fields["seg"] == FLAT_SEG_GLOBAL and \
                 fields["saddr"] != FLAT_SADDR_OFF:
             saddr = fields["saddr"]
+            if saddr + 1 >= len(wf.sgpr):
+                raise ValueError(f"GLOBAL base pair s{saddr} exceeds "
+                                 f"the {len(wf.sgpr)}-register scalar file")
+            wf.require_vgpr(addr_reg)
             base = wf.sgpr[saddr] | (wf.sgpr[saddr + 1] << 32)
             return base + _sign_extend(wf.vgpr[lane][addr_reg], 32) \
                 + fields["offset"]
+        wf.require_vgpr(addr_reg + 1)
         pair = wf.vgpr[lane][addr_reg] | (wf.vgpr[lane][addr_reg + 1] << 32)
         return pair + fields["offset"]
 
